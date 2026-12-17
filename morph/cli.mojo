@@ -499,8 +499,11 @@ def _split_comma(s: String) -> List[String]:
 
 def _find_char(s: String, c: String) -> Int:
     """Find the first occurrence of a character in a string. Returns -1 if not found."""
+    var c_bytes = c.as_bytes()
+    if len(c_bytes) == 0:
+        return -1
     var data = s.as_bytes()
-    var target = UInt8(ord(c))
+    var target = c_bytes[0]
     for i in range(len(data)):
         if data[i] == target:
             return i
