@@ -40,15 +40,18 @@ def main() raises:
 
 ## Installation
 
-Add morph to your project's `pixi.toml`:
+Add `morph` from [mojo-forge](https://prefix.dev/channels/mojo-forge) to your project's `pixi.toml`:
 
 ```toml
 [workspace]
-channels = ["https://conda.modular.com/max", "conda-forge"]
-preview = ["pixi-build"]
+channels = [
+  "https://prefix.dev/mojo-forge",
+  "https://conda.modular.com/max",
+  "https://prefix.dev/conda-forge",
+]
 
 [dependencies]
-morph = { git = "https://github.com/ehsanmok/morph.git", tag = "v0.2.2" }
+morph = ">=0.2.3,<0.3"
 ```
 
 Then run:
@@ -57,7 +60,7 @@ Then run:
 pixi install
 ```
 
-For the latest development version:
+For the latest development version from git (requires `preview = ["pixi-build"]` under `[workspace]`):
 
 ```toml
 [dependencies]
