@@ -9,6 +9,7 @@ preview = ["pixi-build"]
 [package]
 name = "morph"
 version = "0.2.3"
+publish = true
 
 [package.build]
 # Lower bound only, deliberately.
