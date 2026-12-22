@@ -1,17 +1,17 @@
 ---
-title: "4. Validation, Schema & Transforms"
-section: Tutorials
+title: "4. Validation, Schema, and Transforms"
+section: Tutorial
 order: 4
-summary: Recursive Validatable with dot/bracket paths, JSON Schema Draft 2020-12 generation, and direct zero-roundtrip comptime struct transforms.
+summary: Recursive Validatable checks with dot/bracket paths, JSON Schema Draft 2020-12 generation, direct compile-time struct transforms, and type introspection.
 ---
 
-# Validation, JSON Schema & Direct Transforms
+# Validation, JSON Schema, and direct transforms
 
-Beyond wire formats, `morph` uses the same compile-time reflection engine to validate nested structs, generate JSON Schema Draft 2020-12 documents, and project/update/merge/diff structs directly in memory.
+`morph` uses the same compile-time reflection engine to validate nested structs, emit JSON Schema Draft 2020-12 documents, inspect struct metadata, and project, update, merge, or diff structs directly in memory.
 
-## Recursive Validation (`morph.validate`)
+## Recursive validation (`morph.validate`)
 
-Implement `Validatable` on your structs and compose checks fluently on `Validator`. Nested structs, `Optional[T]`, `List[T]`, and `Dict[String, T]` automatically prepend dot and bracket path segments (`users[2].address.zip_code`):
+Implement `Validatable` on your structs and record checks on `Validator`. Nested structs, `Optional[T]`, `List[T]`, and `Dict[String, T]` prepend dot and bracket path segments automatically (for example `members[2].email`):
 
 ```mojo
 from morph.validate import Validatable, Validator, validate_value
@@ -32,22 +32,50 @@ struct Contact(Copyable, Movable, Validatable):
 @fieldwise_init
 struct Team(Copyable, Movable, Validatable):
     var name: String
+    var lead: Optional[Contact]
     var members: List[Contact]
 
     def validate(self, mut v: Validator):
         v.check_non_empty("name", self.name)
+        v.validate_optional("lead", self.lead)
         v.validate_list("members", self.members)
+
+
+def check_team(team: Team) raises:
+    # Raises a combined error listing every failing path if invalid
+    validate_value(team)
 ```
 
-Built-in checks include:
-- Numeric: `check_min`, `check_max`, `check_range`, `check_min_float`, `check_max_float`, `check_range_float`
-- String: `check_non_empty`, `check_min_length`, `check_max_length`, `check_ascii`, `check_starts_with`, `check_ends_with`, `check_contains`, `check_email`, `check_url`, `check_one_of`
-- Equality & custom: `check_equal`, `check_not_equal`, `check_list_non_empty`, `check_list_length`, `add_error`
-- Recursive: `validate_nested`, `validate_optional`, `validate_list`, `validate_dict`
+You can also inspect errors without raising by creating a `Validator()` directly:
+
+```mojo
+var v = Validator()
+team.validate(v)
+if not v.is_valid():
+    for i in range(len(v.errors)):
+        print(v.errors[i].field, ":", v.errors[i].message)
+```
+
+### Built-in `Validator` checks
+
+| Category | Methods |
+| :--- | :--- |
+| Integers | `check_min`, `check_max`, `check_range` |
+| Floats | `check_min_float`, `check_max_float`, `check_range_float` |
+| Strings | `check_non_empty`, `check_min_length`, `check_max_length`, `check_ascii`, `check_starts_with`, `check_ends_with`, `check_contains`, `check_email`, `check_url`, `check_one_of` |
+| Collections and equality | `check_list_non_empty`, `check_list_length`, `check_equal`, `check_not_equal`, `add_error` |
+| Recursive composition | `validate_nested`, `validate_optional`, `validate_list`, `validate_dict` |
 
 ## JSON Schema Draft 2020-12 (`morph.schema`)
 
-Generate standard [JSON Schema Draft 2020-12](https://json-schema.org/draft/2020-12/schema) documents directly from any Mojo struct type at compile time — including integer width bounds (`int8` → `-128..127`, `uint16` → `0..65535`), `Optional[T]` nullability, `Set[T]` (`uniqueItems: true`), `Dict[String, T]` (`additionalProperties`), `strict=True` (`additionalProperties: false`), `rename`, and `pretty=True`:
+`generate_schema[T]` produces a [JSON Schema Draft 2020-12](https://json-schema.org/draft/2020-12/schema) document at compile time from any Mojo struct:
+
+- Fixed-width integer bounds (`Int8` emits `-128` to `127`, `UInt16` emits `0` to `65535`, and so on)
+- `Optional[T]` emits nullable schemas and removes the field from `required`
+- `Set[T]` sets `"uniqueItems": true`
+- `Dict[String, T]` emits `"additionalProperties"` matching `T`
+- `strict=True` adds `"additionalProperties": false`
+- `rename`, `skip_private`, and `pretty=True` match serialization options
 
 ```mojo
 from morph.schema import generate_schema
@@ -60,9 +88,20 @@ var schema = generate_schema[
 ](title="TeamPayload", description="Validated team roster")
 ```
 
-## Direct Compile-Time Transforms (`morph.transform`)
+To override the generated schema for a custom type, conform that type to `MorphSchema` (`json_schema() -> String`).
 
-In `v0.2.3`, struct transformations serialized to JSON and parsed back. In `v1.0.0`, every function in `morph.transform` operates **directly on struct fields via compile-time reflection** — zero allocation overhead for projections and **225x–1,250x faster**:
+## Direct compile-time transforms (`morph.transform`)
+
+Every function in `morph.transform` operates directly on struct fields using `reflect[T]` with no intermediate JSON serialization:
+
+| Function | Signature / Purpose |
+| :--- | :--- |
+| `as_type[Dst](src)` | Project matching fields from `Src` into `Dst` (~3 ns for `User` to `UserSummary`) |
+| `replace[T, "field"](val, new_v)` | Return a copy of `val` with `"field"` replaced by `new_v` (works for any field type; ~33 ns) |
+| `merge(base, overlay)` | Recursively merge two structs of the same type |
+| `diff(a, b)` | Return `List[FieldDiff]` listing every changed dot-path with `old_value` and `new_value` |
+| `struct_equal(a, b)` | Deep field-wise equality without implementing `Equatable` manually |
+| `clone(val)` | Deep field-wise copy |
 
 ```mojo
 from morph.transform import (
@@ -74,20 +113,39 @@ from morph.transform import (
     clone,
 )
 
-# Project User -> UserSummary (3 ns — 1,255x faster than v0.2.3)
-var summary = as_type[UserSummary](user)
 
-# Immutable single-field update for ANY field type (38 ns — 225x faster)
-var renamed = replace[User, "first_name"](user, String("Bob"))
+@fieldwise_init
+struct UserSummary(Copyable, Movable):
+    var id: Int64
+    var name: String
 
-# Deep recursive merge of two structs of the same type
-var merged = merge(base_cfg, override_cfg)
 
-# Structural diff returning List[FieldDiff] with dot paths
-var changes = diff(old_cfg, new_cfg)
-for d in changes:
-    print(d.path, d.old_value, "->", d.new_value)
+def transform_demo(user: User, base_cfg: AppConfig, override_cfg: AppConfig):
+    # Project User to UserSummary with zero JSON round-trip
+    var summary = as_type[UserSummary](user)
 
-# Field-wise equality and deep clone
-var same = struct_equal(user, clone(user))
+    # Immutable single-field update for any field type
+    var renamed = replace[User, "name"](user, String("Grace Hopper"))
+
+    # Recursive merge and audit diff
+    var merged = merge(base_cfg, override_cfg)
+    var changes = diff(base_cfg, merged)
+    for i in range(len(changes)):
+        print(changes[i].path, ":", changes[i].old_value, "->", changes[i].new_value)
+
+    # Structural equality and deep clone
+    var identical = struct_equal(user, clone(user))
+```
+
+## Compile-time introspection (`morph.reflect`)
+
+Inspect struct field names, types, and scalar/container categories at compile time or runtime:
+
+```mojo
+from morph.reflect import fields, field_names, is_int_type, is_optional_type
+
+var names = field_names[User]()
+var meta = fields[User]()
+comptime is_int = is_int_type[Int64]()
+comptime is_opt = is_optional_type[Optional[String]]()
 ```

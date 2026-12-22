@@ -1,17 +1,15 @@
 ---
 title: Getting Started
-section: Start Here
+section: Getting Started
 order: 2
-summary: Install morph v1.0 from mojo-forge via Pixi and run your first multi-format serialization, file I/O, and validation pipeline.
+summary: Install morph v1.0 from mojo-forge via Pixi and run your first multi-format serialization, file I/O, and transcoding pipeline.
 ---
 
-# Getting Started
+# Getting started
 
-This guide takes you from a fresh Pixi workspace to typed multi-format serialization, auto-detected file I/O, and recursive validation in under five minutes.
+## 1. Install `morph` from `mojo-forge`
 
-## 1. Install morph from `mojo-forge`
-
-Add `https://prefix.dev/mojo-forge` to your `pixi.toml` channels and depend on `morph`:
+Add `https://prefix.dev/mojo-forge` to `pixi.toml` and depend on `morph`:
 
 ```toml
 [workspace]
@@ -27,22 +25,22 @@ mojo = ">=1.3.0,<2.0.0"
 morph = ">=1.0.0,<2.0.0"
 ```
 
-Then install:
+Run `pixi install`:
 
 ```bash
 pixi install
 ```
 
-If you cloned the repository directly, run any example or test with `-I .`:
+From a local clone of the repository, run the test suite or benchmarks directly:
 
 ```bash
 pixi run tests
 pixi run bench
 ```
 
-## 2. Your first multi-format round-trip
+## 2. Run a multi-format round-trip
 
-Import `morph.prelude` to bring the core API into scope. Any `@fieldwise_init` struct works immediately — no `Defaultable` requirement, no macros, no registration:
+Import `morph.prelude` to bring the main entry points into scope. Any `@fieldwise_init` struct works immediately without `Defaultable` or registration:
 
 ```mojo
 from morph.prelude import *
@@ -68,11 +66,11 @@ def main() raises:
     var json_str = to_json[pretty=True, rename="camelCase"](cfg)
     var from_j = from_json[ServiceConfig, rename="camelCase"](json_str)
 
-    # TOML & YAML
+    # TOML and YAML
     var toml_str = to_toml(cfg)
     var yaml_str = to_yaml(cfg)
 
-    # Compact binary (MessagePack & RFC 8949 CBOR)
+    # Compact binary (MessagePack and RFC 8949 CBOR)
     var mp = to_msgpack[as_array=True](cfg)
     var back = from_msgpack[ServiceConfig, as_array=True](mp)
 
@@ -81,7 +79,7 @@ def main() raises:
 
 ## 3. Auto-detected file I/O
 
-`load_file[T]` and `save_file` inspect the file extension (`.json`, `.toml`, `.yaml`, `.yml`, `.env`, `.msgpack`, `.cbor`, `.ndjson`, `.jsonl`, `.csv`, `.tsv`) and dispatch to the matching format automatically:
+`load_file[T]` and `save_file` inspect the file extension (`.json`, `.toml`, `.yaml`, `.yml`, `.env`, `.msgpack`, `.cbor`, `.ndjson`, `.jsonl`, `.csv`, `.tsv`) and dispatch to the matching format:
 
 ```mojo
 from morph import load_file, save_file
@@ -90,9 +88,9 @@ save_file(cfg, "service.toml")
 var loaded = load_file[ServiceConfig]("service.toml")
 ```
 
-## 4. Transcode across any two formats
+## 4. Transcode between formats
 
-Convert any supported payload directly from one format to another through a typed struct:
+Convert a payload from one format to another through a typed struct:
 
 ```mojo
 from morph import transcode, Format
@@ -104,6 +102,4 @@ var yaml_bytes = transcode[ServiceConfig](
 )
 ```
 
-## Next steps
-
-Continue with **[Tutorial 1: Core Serde & Zero-Copy](tutorial/01-core-serde.md)** to explore zero-copy `BorrowedStr[o]`, compile-time renaming, strict decoding, and custom format-agnostic codecs.
+Next, read [Tutorial 1: Core serde and zero-copy](tutorial/01-core-serde.md) for type support, compile-time renaming, strict decoding, `BorrowedStr[o]`, and custom codecs.
