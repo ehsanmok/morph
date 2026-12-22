@@ -99,6 +99,7 @@ def _strtod_span(data: Span[UInt8, _], start: Int, end: Int) -> Float64:
     return external_call["strtod", Float64](heap.unsafe_ptr(), Int(0))
 
 
+@no_inline
 def validate_utf8_span(data: Span[UInt8, _], start: Int, end: Int) raises:
     """Validate RFC 3629 UTF-8 byte sequences in `data[start:end]`."""
     var i = start
@@ -386,43 +387,36 @@ struct ByteReader[o: ImmOrigin](Movable):
                 raise self.error("unexpected end of JSON array after ','")
         return True
 
-    @always_inline
-    def read_json_string_bounds(mut self) raises -> KeySpan:
-        """Scan a quoted JSON string starting at current position."""
-        self.skip_ws()
+    @no_inline
+    def _read_json_string_slow(
+        mut self, start: Int, var p: Int
+    ) raises -> KeySpan:
         var n = len(self.data)
-        if self.pos >= n or self.peek() != _QUOTE:
-            raise self.error("expected JSON string")
-        self.pos += 1
-        var start = self.pos
         var ptr = self.data.unsafe_ptr()
-        var p = start
         var escaped = False
-        var non_ascii: UInt8 = 0
-        var q = SIMD[DType.uint8, _BLOCK](_QUOTE)
-        var bs = SIMD[DType.uint8, _BLOCK](_BACKSLASH)
-        var sp = SIMD[DType.uint8, _BLOCK](_SPACE)
+        var has_non_ascii = False
+        var q = SIMD[DType.uint8, 16](_QUOTE)
+        var bs = SIMD[DType.uint8, 16](_BACKSLASH)
+        var sp = SIMD[DType.int8, 16](0x20)
 
         while True:
-            while p + _BLOCK <= n:
-                var chunk = ptr.unsafe_load[width=_BLOCK](p)
-                var hit = chunk.eq(q) | chunk.eq(bs) | chunk.lt(sp)
+            while p + 16 <= n:
+                var chunk = ptr.unsafe_load[width=16](p)
+                var hit = (
+                    chunk.eq(q)
+                    | chunk.eq(bs)
+                    | bitcast[DType.int8](chunk).lt(sp)
+                )
                 var mask = Int(pack_bits(hit))
                 if mask != 0:
-                    var off = Int(count_trailing_zeros(UInt64(mask)))
-                    var high_mask = UInt64(pack_bits(chunk.ge(0x80)))
-                    var before_mask = (UInt64(1) << UInt64(off)) - 1
-                    if (high_mask & before_mask) != 0:
-                        non_ascii = 0x80
-                    p += off
+                    p += Int(count_trailing_zeros(UInt64(mask)))
                     break
-                non_ascii |= chunk.reduce_or()
-                p += _BLOCK
+                p += 16
             if p >= n:
                 raise self.error("unterminated JSON string")
             var c = ptr.unsafe_offset(p)[]
             if c == _QUOTE:
-                if (non_ascii & 0x80) != 0:
+                if has_non_ascii:
                     validate_utf8_span(self.data, start, p)
                 self.pos = p + 1
                 return KeySpan(start, p, escaped)
@@ -434,8 +428,40 @@ struct ByteReader[o: ImmOrigin](Movable):
                 continue
             if c < _SPACE:
                 raise self.error("unescaped control character in JSON string")
-            non_ascii |= c
+            if c >= 0x80:
+                has_non_ascii = True
+                p += 1
+                while p < n and ptr.unsafe_offset(p)[] >= 0x80:
+                    p += 1
+                continue
             p += 1
+
+    @always_inline
+    def read_json_string_bounds(mut self) raises -> KeySpan:
+        """Scan a quoted JSON string starting at current position."""
+        self.skip_ws()
+        var n = len(self.data)
+        if self.pos >= n or self.peek() != _QUOTE:
+            raise self.error("expected JSON string")
+        self.pos += 1
+        var start = self.pos
+        var ptr = self.data.unsafe_ptr()
+        if start + 16 <= n:
+            var chunk = ptr.unsafe_load[width=16](start)
+            var hit = (
+                chunk.eq(SIMD[DType.uint8, 16](_QUOTE))
+                | chunk.eq(SIMD[DType.uint8, 16](_BACKSLASH))
+                | bitcast[DType.int8](chunk).lt(SIMD[DType.int8, 16](0x20))
+            )
+            var mask = Int(pack_bits(hit))
+            if mask != 0:
+                var end = start + Int(count_trailing_zeros(UInt64(mask)))
+                if ptr.unsafe_offset(end)[] == _QUOTE:
+                    self.pos = end + 1
+                    return KeySpan(start, end, False)
+                return self._read_json_string_slow(start, end)
+            return self._read_json_string_slow(start, start + 16)
+        return self._read_json_string_slow(start, start)
 
     @always_inline
     def read_json_key(mut self) raises -> KeySpan:

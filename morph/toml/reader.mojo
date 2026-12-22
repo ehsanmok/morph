@@ -402,6 +402,7 @@ struct _TomlParser[o: ImmOrigin](Movable):
         self.pos += 1  # skip "
         var start = self.pos
         var escaped = False
+        var non_ascii: UInt8 = 0
         while self.pos < n:
             var c = self.data[self.pos]
             if c == 0x5C:
@@ -419,12 +420,14 @@ struct _TomlParser[o: ImmOrigin](Movable):
                     )
                     node.str_owned = String(unsafe_from_utf8=unesc)
                 else:
-                    validate_utf8_span(self.data, start, end)
+                    if (non_ascii & 0x80) != 0:
+                        validate_utf8_span(self.data, start, end)
                     node.str_start = start
                     node.str_end = end
                 return self._new_node(node^)
             if (c < 0x20 and c != 0x09) or c == 0x7F:
                 raise Error("TOML: control character in basic string")
+            non_ascii |= c
             self.pos += 1
         raise Error("TOML: unterminated basic string")
 

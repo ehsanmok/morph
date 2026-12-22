@@ -15,7 +15,7 @@ Supports:
 - `.inf`, `-.inf`, `.nan`, hex `0x`, octal `0o`, and zero-copy `BorrowedStr[o]`
 """
 
-from std.collections import Dict, List, Optional
+from std.collections import List, Optional
 from std.memory import bitcast
 
 from morph._internal.reader import _narrow_int, _strtod_span, unescape_json_span
@@ -150,15 +150,31 @@ struct _YamlParser[o: ImmOrigin](Movable):
     var lines: List[_YamlLine]
     var raw_lines: List[Tuple[Int, Int]]
     var nodes: List[_YamlNode]
-    var anchors: Dict[String, Int]
+    var anchor_names: List[String]
+    var anchor_nodes: List[Int]
 
     def __init__(out self, data: Span[UInt8, Self.o]):
         self.data = data
         self.lines = List[_YamlLine](capacity=32)
         self.raw_lines = List[Tuple[Int, Int]](capacity=32)
         self.nodes = List[_YamlNode](capacity=32)
-        self.anchors = Dict[String, Int]()
+        self.anchor_names = List[String]()
+        self.anchor_nodes = List[Int]()
         self._tokenize_lines()
+
+    def _set_anchor(mut self, var name: String, node_idx: Int):
+        for i in range(len(self.anchor_names)):
+            if self.anchor_names[i] == name:
+                self.anchor_nodes[i] = node_idx
+                return
+        self.anchor_names.append(name^)
+        self.anchor_nodes.append(node_idx)
+
+    def _get_anchor(self, name: String) raises -> Int:
+        for i in range(len(self.anchor_names)):
+            if self.anchor_names[i] == name:
+                return self.anchor_nodes[i]
+        raise Error("YAML: undefined alias '*" + name + "'")
 
     def _new_node(mut self, var node: _YamlNode) -> Int:
         var idx = len(self.nodes)
@@ -219,15 +235,13 @@ struct _YamlParser[o: ImmOrigin](Movable):
             var aname = String(unsafe_from_utf8=self.data[s + 1 : ae])
             var rest = _trim_bounds(self.data, ae, e)
             var idx = self._parse_scalar(rest[0], rest[1])
-            self.anchors[aname^] = idx
+            self._set_anchor(aname^, idx)
             return idx
 
         # Alias (*name)
         if first == 0x2A:  # '*'
             var aname = String(unsafe_from_utf8=self.data[s + 1 : e])
-            if aname not in self.anchors:
-                raise Error("YAML: undefined alias '*" + aname + "'")
-            return self.anchors[aname]
+            return self._get_anchor(aname)
 
         if first == 0x22 and e - s >= 2 and self.data[e - 1] == 0x22:
             var has_esc = False
@@ -651,7 +665,7 @@ struct _YamlParser[o: ImmOrigin](Movable):
                 var aname = String(unsafe_from_utf8=self.data[vs + 1 : ae])
                 var rest = _trim_bounds(self.data, ae, ve)
                 var idx = self._parse_map_value(li, key_indent, rest[0], rest[1])
-                self.anchors[aname^] = idx
+                self._set_anchor(aname^, idx)
                 return idx
             var tok = StringSpan(unsafe_from_utf8=self.data[vs:ve])
             if tok == "|" or tok == "|-" or tok == "|+":
@@ -680,6 +694,7 @@ struct _YamlParser[o: ImmOrigin](Movable):
 
     def _parse_block_map(mut self, mut li: Int, base_indent: Int) raises -> Int:
         var map_idx = self._new_node(_YamlNode(_YK_MAP))
+        var has_merge = False
         while li < len(self.lines):
             var ln = self.lines[li].copy()
             if ln.indent < base_indent:
@@ -694,9 +709,13 @@ struct _YamlParser[o: ImmOrigin](Movable):
             li += 1
             var val_idx = self._parse_map_value(li, base_indent, vb[0], vb[1])
             if key == "<<":
+                has_merge = True
                 self._apply_merge_key(map_idx, val_idx)
-            else:
+            elif has_merge:
                 self._put_map_entry(map_idx, key^, val_idx, overwrite=True)
+            else:
+                self.nodes[map_idx].keys.append(key^)
+                self.nodes[map_idx].children.append(val_idx)
         return map_idx
 
     def into_nodes(deinit self) -> List[_YamlNode]:
