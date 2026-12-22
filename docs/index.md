@@ -29,6 +29,7 @@ You define an ordinary Mojo struct with `@fieldwise_init`, and `morph` generates
 - [Tutorial 1: Core serde and zero-copy](tutorial/01-core-serde.md): supported types, compile-time renaming, strict mode, `BorrowedStr[o]`, `RawJson[o]`, buffer reuse, and custom codecs.
 - [Tutorial 2: Config, .env, and CLI](tutorial/02-config-and-cli.md): TOML, YAML, `.env`, OS environment variables, CLI flags, `usage[T]()`, and `ConfigLoader[T]`.
 - [Tutorial 3: Streaming and binary formats](tutorial/03-streaming-and-binary.md): CSV/TSV, NDJSON, MessagePack, CBOR, file I/O, and cross-format `transcode`.
-- [Tutorial 4: Validation, schema, and transforms](tutorial/04-validation-schema-transforms.md): recursive `Validatable`, Draft 2020-12 `generate_schema`, struct transforms, and compile-time introspection.
+- [Tutorial 4: Validation, schema, and transforms](tutorial/04-validation-schema-transforms.md): recursive `Validatable`, Draft 2020-12 `json_schema`, struct transforms, and compile-time introspection.
 - [Architecture](architecture.md): how `ByteWriter`, `ByteReader[o]`, `MaybeUninit[T]`, and `FieldMask` avoid intermediate DOM allocations.
 - [Performance and benchmarks](performance.md): `-O3` results comparing `morph v1.0.0` against upstream C++20 `reflect-cpp` and `morph v0.2.3`.
+- [Standards and compliance](standards-and-compliance.md): RFC compliance matrix, safety bounds, and conformance test coverage.

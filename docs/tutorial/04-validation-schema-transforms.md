@@ -68,24 +68,27 @@ if not v.is_valid():
 
 ## JSON Schema Draft 2020-12 (`morph.schema`)
 
-`generate_schema[T]` produces a [JSON Schema Draft 2020-12](https://json-schema.org/draft/2020-12/schema) document at compile time from any Mojo struct:
+`json_schema[T]` produces a [JSON Schema Draft 2020-12](https://json-schema.org/draft/2020-12/schema) document at compile time from any Mojo struct:
 
 - Fixed-width integer bounds (`Int8` emits `-128` to `127`, `UInt16` emits `0` to `65535`, and so on)
 - `Optional[T]` emits nullable schemas and removes the field from `required`
 - `Set[T]` sets `"uniqueItems": true`
 - `Dict[String, T]` emits `"additionalProperties"` matching `T`
 - `strict=True` adds `"additionalProperties": false`
-- `rename`, `skip_private`, and `pretty=True` match serialization options
+- `include_dialect=True` adds `"$schema": "https://json-schema.org/draft/2020-12/schema"`
+- `rename`, `skip_private`, `title`, and `pretty=True` match serialization options
 
 ```mojo
-from morph.schema import generate_schema
+from morph.schema import json_schema
 
-var schema = generate_schema[
+var schema = json_schema[
     Team,
     rename="camelCase",
+    title="TeamPayload",
     strict=True,
+    include_dialect=True,
     pretty=True,
-](title="TeamPayload", description="Validated team roster")
+]()
 ```
 
 To override the generated schema for a custom type, conform that type to `MorphSchema` (`json_schema() -> String`).
