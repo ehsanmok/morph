@@ -1,426 +1,892 @@
-"""YAML deserialization: YAML string -> struct.
+"""Direct YAML 1.2 deserializer via flat node arena and `morph.serde.Decoder`.
 
-Pure Mojo YAML parser supporting the subset needed for struct deserialization:
-scalars (string, int, float, bool, null), block sequences (``- item``),
-and indentation-based mappings for nested structs.
+Eliminates the v0.2.3 YAML -> JSON string -> DOM -> struct double-parse:
+scans lines as zero-copy byte ranges over `Span[UInt8, o]` into a flat node
+arena, then decodes directly into any Mojo struct via `morph.serde.decode_value`.
+
+Supports:
+- Block mappings and nested indented mappings
+- Block sequences (`- scalar`, `- key: val` inline struct items, nested lists)
+- Flow mappings (`{a: 1, b: 2}`) and flow sequences (`[1, 2, 3]`)
+- Double-quoted (with escapes), single-quoted (`''`), and plain scalars
+- Literal (`|`, `|-`) and folded (`>`, `>-`) multiline block scalars
+- `#` comments, `---` / `...` document markers
+- `null` / `~` / empty as null, `true`/`false`/`yes`/`no`/`on`/`off` as bool
+- `.inf`, `-.inf`, `.nan`, hex `0x`, octal `0o`, and zero-copy `BorrowedStr[o]`
 """
 
-from std.collections import Optional, List, Dict
+from std.collections import List, Optional
+from std.memory import bitcast
 
-from morph.reflect import (
-    INT_NAME,
-    INT64_NAME,
-    BOOL_NAME,
-    STRING_NAME,
-    FLOAT64_NAME,
-    FLOAT32_NAME,
-    OPT_INT_NAME,
-    OPT_STRING_NAME,
-    OPT_FLOAT64_NAME,
-    OPT_BOOL_NAME,
-    LIST_INT_NAME,
-    LIST_STRING_NAME,
-    LIST_FLOAT64_NAME,
-    LIST_BOOL_NAME,
-    _FLOAT64_SIMD_PREFIX,
-    _FLOAT32_SIMD_PREFIX,
-    _Base,
-    Morphable,
-)
-from morph.rename import apply_rename
+from morph._internal.reader import _narrow_int, _strtod_span, unescape_json_span
+from morph.format import read_file_bytes
+from morph.reflect import MorphBase
+from morph.serde import BorrowedStr, Decoder, decode_value
+
+comptime _YK_NULL: UInt8 = 0
+comptime _YK_BOOL: UInt8 = 1
+comptime _YK_INT: UInt8 = 2
+comptime _YK_UINT: UInt8 = 3
+comptime _YK_FLOAT: UInt8 = 4
+comptime _YK_STR: UInt8 = 5
+comptime _YK_SEQ: UInt8 = 6
+comptime _YK_MAP: UInt8 = 7
+
+
+@fieldwise_init
+struct _YamlLine(Copyable, Movable):
+    var indent: Int
+    var start: Int
+    var end: Int
+
+
+struct _YamlNode(Copyable, Movable):
+    var kind: UInt8
+    var str_start: Int
+    var str_end: Int
+    var str_owned_flag: Bool
+    var str_owned: String
+    var int_val: Int64
+    var uint_val: UInt64
+    var float_val: Float64
+    var bool_val: Bool
+    var keys: List[String]
+    var children: List[Int]
+
+    def __init__(out self, kind: UInt8):
+        self.kind = kind
+        self.str_start = 0
+        self.str_end = 0
+        self.str_owned_flag = False
+        self.str_owned = String()
+        self.int_val = 0
+        self.uint_val = 0
+        self.float_val = 0.0
+        self.bool_val = False
+        self.keys = List[String]()
+        self.children = List[Int]()
+
+
+def _strip_comment(data: Span[UInt8, _], start: Int, end: Int) -> Int:
+    """Return end index stripped of trailing unquoted `# comment` and spaces."""
+    var in_sq = False
+    var in_dq = False
+    var i = start
+    var cut = end
+    while i < end:
+        var c = data[i]
+        if in_dq:
+            if c == 0x5C:
+                i += 2
+                continue
+            if c == 0x22:
+                in_dq = False
+        elif in_sq:
+            if c == 0x27:
+                if i + 1 < end and data[i + 1] == 0x27:
+                    i += 2
+                    continue
+                in_sq = False
+        else:
+            if c == 0x22:
+                in_dq = True
+            elif c == 0x27:
+                in_sq = True
+            elif c == 0x23 and (i == start or data[i - 1] == 0x20 or data[i - 1] == 0x09):
+                cut = i
+                break
+        i += 1
+    while cut > start and (data[cut - 1] == 0x20 or data[cut - 1] == 0x09):
+        cut -= 1
+    return cut
+
+
+def _find_mapping_colon(data: Span[UInt8, _], start: Int, end: Int) -> Int:
+    """Find unquoted `:` followed by space, tab, or EOL; returns -1 if none."""
+    var in_sq = False
+    var in_dq = False
+    var depth = 0
+    var i = start
+    while i < end:
+        var c = data[i]
+        if in_dq:
+            if c == 0x5C:
+                i += 2
+                continue
+            if c == 0x22:
+                in_dq = False
+        elif in_sq:
+            if c == 0x27:
+                if i + 1 < end and data[i + 1] == 0x27:
+                    i += 2
+                    continue
+                in_sq = False
+        else:
+            if c == 0x22:
+                in_dq = True
+            elif c == 0x27:
+                in_sq = True
+            elif c == 0x5B or c == 0x7B:
+                depth += 1
+            elif (c == 0x5D or c == 0x7D) and depth > 0:
+                depth -= 1
+            elif c == 0x3A and depth == 0:
+                if i + 1 == end or data[i + 1] == 0x20 or data[i + 1] == 0x09:
+                    return i
+        i += 1
+    return -1
+
+
+def _trim_bounds(data: Span[UInt8, _], var start: Int, var end: Int) -> Tuple[Int, Int]:
+    while start < end and (data[start] == 0x20 or data[start] == 0x09):
+        start += 1
+    while end > start and (data[end - 1] == 0x20 or data[end - 1] == 0x09):
+        end -= 1
+    return (start, end)
+
+
+struct _YamlParser[o: ImmOrigin](Movable):
+    var data: Span[UInt8, Self.o]
+    var lines: List[_YamlLine]
+    var raw_lines: List[Tuple[Int, Int]]
+    var nodes: List[_YamlNode]
+
+    def __init__(out self, data: Span[UInt8, Self.o]):
+        self.data = data
+        self.lines = List[_YamlLine](capacity=32)
+        self.raw_lines = List[Tuple[Int, Int]](capacity=32)
+        self.nodes = List[_YamlNode](capacity=32)
+        self._tokenize_lines()
+
+    def _new_node(mut self, var node: _YamlNode) -> Int:
+        var idx = len(self.nodes)
+        self.nodes.append(node^)
+        return idx
+
+    def _tokenize_lines(mut self):
+        var n = len(self.data)
+        var pos = 0
+        while pos < n:
+            var line_start = pos
+            while pos < n and self.data[pos] != 0x0A:
+                pos += 1
+            var line_end = pos
+            if pos < n:
+                pos += 1
+            if line_end > line_start and self.data[line_end - 1] == 0x0D:
+                line_end -= 1
+            self.raw_lines.append((line_start, line_end))
+
+            var p = line_start
+            while p < line_end and (self.data[p] == 0x20 or self.data[p] == 0x09):
+                p += 1
+            if p >= line_end or self.data[p] == 0x23:
+                continue
+            var end = _strip_comment(self.data, p, line_end)
+            if end <= p:
+                continue
+            var span = StringSpan(unsafe_from_utf8=self.data[p:end])
+            if span == "---" or span == "...":
+                continue
+            self.lines.append(_YamlLine(p - line_start, p, end))
+
+    def _unquote_key(self, start: Int, end: Int) raises -> String:
+        var b = _trim_bounds(self.data, start, end)
+        var s = b[0]
+        var e = b[1]
+        if e - s >= 2 and self.data[s] == 0x22 and self.data[e - 1] == 0x22:
+            var unesc = unescape_json_span(self.data, s + 1, e - 1)
+            return String(unsafe_from_utf8=unesc)
+        if e - s >= 2 and self.data[s] == 0x27 and self.data[e - 1] == 0x27:
+            return _unescape_single_quoted(self.data, s + 1, e - 1)
+        return String(unsafe_from_utf8=self.data[s:e])
+
+    def _parse_scalar(mut self, start: Int, end: Int) raises -> Int:
+        var b = _trim_bounds(self.data, start, end)
+        var s = b[0]
+        var e = b[1]
+        if s >= e:
+            return self._new_node(_YamlNode(_YK_NULL))
+
+        var first = self.data[s]
+        if first == 0x22 and e - s >= 2 and self.data[e - 1] == 0x22:
+            var has_esc = False
+            for i in range(s + 1, e - 1):
+                if self.data[i] == 0x5C:
+                    has_esc = True
+                    break
+            var node = _YamlNode(_YK_STR)
+            if has_esc:
+                node.str_owned_flag = True
+                var unesc = unescape_json_span(self.data, s + 1, e - 1)
+                node.str_owned = String(unsafe_from_utf8=unesc)
+            else:
+                node.str_start = s + 1
+                node.str_end = e - 1
+            return self._new_node(node^)
+
+        if first == 0x27 and e - s >= 2 and self.data[e - 1] == 0x27:
+            var has_sq = False
+            for i in range(s + 1, e - 1):
+                if self.data[i] == 0x27:
+                    has_sq = True
+                    break
+            var node = _YamlNode(_YK_STR)
+            if has_sq:
+                node.str_owned_flag = True
+                node.str_owned = _unescape_single_quoted(self.data, s + 1, e - 1)
+            else:
+                node.str_start = s + 1
+                node.str_end = e - 1
+            return self._new_node(node^)
+
+        if first == 0x5B:  # flow sequence [...]
+            return self._parse_flow_seq(s, e)
+        if first == 0x7B:  # flow mapping {...}
+            return self._parse_flow_map(s, e)
+
+        var raw = self.data[s:e]
+        var tok = StringSpan(unsafe_from_utf8=raw)
+        if tok == "null" or tok == "Null" or tok == "NULL" or tok == "~":
+            return self._new_node(_YamlNode(_YK_NULL))
+        if (
+            tok == "true"
+            or tok == "True"
+            or tok == "TRUE"
+            or tok == "yes"
+            or tok == "Yes"
+            or tok == "YES"
+            or tok == "on"
+            or tok == "On"
+            or tok == "ON"
+        ):
+            var node = _YamlNode(_YK_BOOL)
+            node.bool_val = True
+            return self._new_node(node^)
+        if (
+            tok == "false"
+            or tok == "False"
+            or tok == "FALSE"
+            or tok == "no"
+            or tok == "No"
+            or tok == "NO"
+            or tok == "off"
+            or tok == "Off"
+            or tok == "OFF"
+        ):
+            var node = _YamlNode(_YK_BOOL)
+            node.bool_val = False
+            return self._new_node(node^)
+        if tok == ".inf" or tok == "+.inf" or tok == ".Inf" or tok == ".INF":
+            var node = _YamlNode(_YK_FLOAT)
+            node.float_val = bitcast[DType.float64](UInt64(0x7FF0000000000000))
+            return self._new_node(node^)
+        if tok == "-.inf" or tok == "-.Inf" or tok == "-.INF":
+            var node = _YamlNode(_YK_FLOAT)
+            node.float_val = bitcast[DType.float64](UInt64(0xFFF0000000000000))
+            return self._new_node(node^)
+        if tok == ".nan" or tok == ".NaN" or tok == ".NAN":
+            var node = _YamlNode(_YK_FLOAT)
+            node.float_val = bitcast[DType.float64](UInt64(0x7FF8000000000000))
+            return self._new_node(node^)
+
+        # Try integer / float
+        var num_idx = self._try_parse_number(s, e)
+        if num_idx >= 0:
+            return num_idx
+
+        var node = _YamlNode(_YK_STR)
+        node.str_start = s
+        node.str_end = e
+        return self._new_node(node^)
+
+    def _try_parse_number(mut self, s: Int, e: Int) -> Int:
+        var m = e - s
+        if m == 0:
+            return -1
+        var first = self.data[s]
+        var idx = s
+        var neg = False
+        if first == 0x2D:
+            neg = True
+            idx += 1
+        elif first == 0x2B:
+            idx += 1
+        if idx >= e:
+            return -1
+        var c0 = self.data[idx]
+        if c0 < 0x30 or c0 > 0x39:
+            return -1
+
+        # Hex 0x...
+        if not neg and idx + 2 < e and c0 == 0x30 and self.data[idx + 1] == 0x78:
+            var acc: UInt64 = 0
+            for i in range(idx + 2, e):
+                var b = self.data[i]
+                var d = -1
+                if b >= 0x30 and b <= 0x39:
+                    d = Int(b - 0x30)
+                elif b >= 0x61 and b <= 0x66:
+                    d = Int(b - 0x61) + 10
+                elif b >= 0x41 and b <= 0x46:
+                    d = Int(b - 0x41) + 10
+                if d < 0:
+                    return -1
+                acc = acc * 16 + UInt64(d)
+            var node = _YamlNode(_YK_UINT)
+            node.uint_val = acc
+            return self._new_node(node^)
+
+        var has_dot_or_exp = False
+        var p = idx
+        var mag: UInt64 = 0
+        var digits = 0
+        while p < e:
+            var b = self.data[p]
+            if b >= 0x30 and b <= 0x39:
+                if not has_dot_or_exp:
+                    var d = UInt64(b - 0x30)
+                    if digits >= 19 and mag > (UInt64.max - d) // 10:
+                        has_dot_or_exp = True
+                    else:
+                        mag = mag * 10 + d
+                        digits += 1
+                p += 1
+            elif b == 0x2E or b == 0x65 or b == 0x45:
+                has_dot_or_exp = True
+                p += 1
+                if (b == 0x65 or b == 0x45) and p < e and (
+                    self.data[p] == 0x2D or self.data[p] == 0x2B
+                ):
+                    p += 1
+            else:
+                return -1
+
+        if has_dot_or_exp:
+            var node = _YamlNode(_YK_FLOAT)
+            node.float_val = _strtod_span(self.data, s, e)
+            return self._new_node(node^)
+
+        if neg:
+            try:
+                var node = _YamlNode(_YK_INT)
+                node.int_val = _narrow_int[DType.int64](mag, True)
+                return self._new_node(node^)
+            except:
+                return -1
+        if mag <= UInt64(Int64.max):
+            var node = _YamlNode(_YK_INT)
+            node.int_val = Int64(mag)
+            return self._new_node(node^)
+        var node = _YamlNode(_YK_UINT)
+        node.uint_val = mag
+        return self._new_node(node^)
+
+    def _split_flow_items(
+        self, start: Int, end: Int
+    ) -> List[Tuple[Int, Int]]:
+        var items = List[Tuple[Int, Int]]()
+        var in_sq = False
+        var in_dq = False
+        var depth = 0
+        var seg = start
+        var i = start
+        while i < end:
+            var c = self.data[i]
+            if in_dq:
+                if c == 0x5C:
+                    i += 2
+                    continue
+                if c == 0x22:
+                    in_dq = False
+            elif in_sq:
+                if c == 0x27:
+                    if i + 1 < end and self.data[i + 1] == 0x27:
+                        i += 2
+                        continue
+                    in_sq = False
+            else:
+                if c == 0x22:
+                    in_dq = True
+                elif c == 0x27:
+                    in_sq = True
+                elif c == 0x5B or c == 0x7B:
+                    depth += 1
+                elif (c == 0x5D or c == 0x7D) and depth > 0:
+                    depth -= 1
+                elif c == 0x2C and depth == 0:
+                    items.append((seg, i))
+                    seg = i + 1
+            i += 1
+        var tail = _trim_bounds(self.data, seg, end)
+        if tail[0] < tail[1]:
+            items.append(tail)
+        return items^
+
+    def _parse_flow_seq(mut self, s: Int, e: Int) raises -> Int:
+        if self.data[e - 1] != 0x5D:
+            raise Error("YAML: unterminated flow sequence")
+        var seq_idx = self._new_node(_YamlNode(_YK_SEQ))
+        var parts = self._split_flow_items(s + 1, e - 1)
+        for i in range(len(parts)):
+            var child = self._parse_scalar(parts[i][0], parts[i][1])
+            self.nodes[seq_idx].children.append(child)
+        return seq_idx
+
+    def _parse_flow_map(mut self, s: Int, e: Int) raises -> Int:
+        if self.data[e - 1] != 0x7D:
+            raise Error("YAML: unterminated flow mapping")
+        var map_idx = self._new_node(_YamlNode(_YK_MAP))
+        var parts = self._split_flow_items(s + 1, e - 1)
+        for i in range(len(parts)):
+            var p0 = parts[i][0]
+            var p1 = parts[i][1]
+            var colon = _find_mapping_colon(self.data, p0, p1)
+            if colon < 0:
+                raise Error("YAML: expected ':' in flow mapping")
+            var key = self._unquote_key(p0, colon)
+            var child = self._parse_scalar(colon + 1, p1)
+            self.nodes[map_idx].keys.append(key^)
+            self.nodes[map_idx].children.append(child)
+        return map_idx
+
+    def _parse_block_scalar(
+        mut self, mut li: Int, parent_indent: Int, folded: Bool, strip_nl: Bool
+    ) -> Int:
+        var out = String()
+        var block_indent = -1
+        var first = True
+        while li < len(self.lines):
+            var ln = self.lines[li].copy()
+            if ln.indent <= parent_indent:
+                break
+            if block_indent < 0:
+                block_indent = ln.indent
+            if not first:
+                out += " " if folded else "\n"
+            first = False
+            var extra = ln.indent - block_indent
+            if extra > 0 and not folded:
+                for _ in range(extra):
+                    out += " "
+            out += String(unsafe_from_utf8=self.data[ln.start : ln.end])
+            li += 1
+        if not strip_nl and not first:
+            out += "\n"
+        var node = _YamlNode(_YK_STR)
+        node.str_owned_flag = True
+        node.str_owned = out^
+        return self._new_node(node^)
+
+    def parse_block(mut self, mut li: Int, min_indent: Int) raises -> Int:
+        if li >= len(self.lines):
+            return self._new_node(_YamlNode(_YK_MAP))
+        var first_ln = self.lines[li].copy()
+        var base_indent = first_ln.indent
+        if base_indent < min_indent:
+            return self._new_node(_YamlNode(_YK_NULL))
+
+        # Block sequence?
+        var is_seq = self.data[first_ln.start] == 0x2D and (
+            first_ln.start + 1 == first_ln.end
+            or self.data[first_ln.start + 1] == 0x20
+            or self.data[first_ln.start + 1] == 0x09
+        )
+        if is_seq:
+            return self._parse_block_seq(li, base_indent)
+
+        # Block mapping?
+        var colon = _find_mapping_colon(self.data, first_ln.start, first_ln.end)
+        if colon >= 0:
+            return self._parse_block_map(li, base_indent)
+
+        li += 1
+        return self._parse_scalar(first_ln.start, first_ln.end)
+
+    def _parse_block_seq(mut self, mut li: Int, base_indent: Int) raises -> Int:
+        var seq_idx = self._new_node(_YamlNode(_YK_SEQ))
+        while li < len(self.lines):
+            var ln = self.lines[li].copy()
+            if ln.indent < base_indent:
+                break
+            if ln.indent != base_indent:
+                break
+            if not (
+                self.data[ln.start] == 0x2D
+                and (
+                    ln.start + 1 == ln.end
+                    or self.data[ln.start + 1] == 0x20
+                    or self.data[ln.start + 1] == 0x09
+                )
+            ):
+                break
+
+            var after = _trim_bounds(self.data, ln.start + 1, ln.end)
+            li += 1
+            if after[0] >= after[1]:
+                # Nested block on following lines
+                if li < len(self.lines) and self.lines[li].indent > base_indent:
+                    var child = self.parse_block(li, base_indent + 1)
+                    self.nodes[seq_idx].children.append(child)
+                else:
+                    var null_idx = self._new_node(_YamlNode(_YK_NULL))
+                    self.nodes[seq_idx].children.append(null_idx)
+            else:
+                var colon = _find_mapping_colon(self.data, after[0], after[1])
+                if colon >= 0:
+                    # Inline mapping item `- key: val` possibly continued on indented lines
+                    var map_idx = self._new_node(_YamlNode(_YK_MAP))
+                    var item_indent = after[0] - (ln.start - ln.indent)
+                    var k = self._unquote_key(after[0], colon)
+                    var val_b = _trim_bounds(self.data, colon + 1, after[1])
+                    var v_idx: Int
+                    if val_b[0] >= val_b[1]:
+                        if (
+                            li < len(self.lines)
+                            and self.lines[li].indent > item_indent
+                        ):
+                            v_idx = self.parse_block(li, item_indent + 1)
+                        else:
+                            v_idx = self._new_node(_YamlNode(_YK_NULL))
+                    else:
+                        v_idx = self._parse_scalar(val_b[0], val_b[1])
+                    self.nodes[map_idx].keys.append(k^)
+                    self.nodes[map_idx].children.append(v_idx)
+                    # Consume subsequent sibling keys at item_indent
+                    while li < len(self.lines):
+                        var next_ln = self.lines[li].copy()
+                        if next_ln.indent < item_indent:
+                            break
+                        if next_ln.indent != item_indent:
+                            break
+                        var nc = _find_mapping_colon(
+                            self.data, next_ln.start, next_ln.end
+                        )
+                        if nc < 0:
+                            break
+                        var nk = self._unquote_key(next_ln.start, nc)
+                        var nvb = _trim_bounds(self.data, nc + 1, next_ln.end)
+                        li += 1
+                        var nv_idx = self._parse_map_value(
+                            li, item_indent, nvb[0], nvb[1]
+                        )
+                        self.nodes[map_idx].keys.append(nk^)
+                        self.nodes[map_idx].children.append(nv_idx)
+                    self.nodes[seq_idx].children.append(map_idx)
+                else:
+                    var child = self._parse_scalar(after[0], after[1])
+                    self.nodes[seq_idx].children.append(child)
+        return seq_idx
+
+    def _parse_map_value(
+        mut self, mut li: Int, key_indent: Int, vs: Int, ve: Int
+    ) raises -> Int:
+        if vs < ve:
+            var tok = StringSpan(unsafe_from_utf8=self.data[vs:ve])
+            if tok == "|" or tok == "|-":
+                return self._parse_block_scalar(
+                    li, key_indent, False, tok == "|-"
+                )
+            if tok == ">" or tok == ">-":
+                return self._parse_block_scalar(
+                    li, key_indent, True, tok == ">-"
+                )
+            return self._parse_scalar(vs, ve)
+
+        if li < len(self.lines):
+            var nxt = self.lines[li].copy()
+            # YAML allows sequence dashes at the same indent as the parent key
+            var nxt_is_seq = self.data[nxt.start] == 0x2D and (
+                nxt.start + 1 == nxt.end
+                or self.data[nxt.start + 1] == 0x20
+                or self.data[nxt.start + 1] == 0x09
+            )
+            if nxt.indent > key_indent or (
+                nxt.indent == key_indent and nxt_is_seq
+            ):
+                return self.parse_block(li, nxt.indent)
+        return self._new_node(_YamlNode(_YK_NULL))
+
+    def _parse_block_map(mut self, mut li: Int, base_indent: Int) raises -> Int:
+        var map_idx = self._new_node(_YamlNode(_YK_MAP))
+        while li < len(self.lines):
+            var ln = self.lines[li].copy()
+            if ln.indent < base_indent:
+                break
+            if ln.indent != base_indent:
+                break
+            var colon = _find_mapping_colon(self.data, ln.start, ln.end)
+            if colon < 0:
+                break
+            var key = self._unquote_key(ln.start, colon)
+            var vb = _trim_bounds(self.data, colon + 1, ln.end)
+            li += 1
+            var val_idx = self._parse_map_value(li, base_indent, vb[0], vb[1])
+            self.nodes[map_idx].keys.append(key^)
+            self.nodes[map_idx].children.append(val_idx)
+        return map_idx
+
+    def into_nodes(deinit self) -> List[_YamlNode]:
+        return self.nodes^
+
+
+def _unescape_single_quoted(
+    data: Span[UInt8, _], start: Int, end: Int
+) -> String:
+    var out = List[UInt8](capacity=end - start)
+    var i = start
+    while i < end:
+        var c = data[i]
+        if c == 0x27 and i + 1 < end and data[i + 1] == 0x27:
+            out.append(0x27)
+            i += 2
+        else:
+            out.append(c)
+            i += 1
+    return String(unsafe_from_utf8=out)
+
+
+# ===========================================================================
+# YamlDecoder (implements format-agnostic `Decoder` over the flat arena)
+# ===========================================================================
+
+
+@fieldwise_init
+struct _YamlFrame(Copyable, Movable):
+    var node_idx: Int
+    var cursor: Int
+
+
+struct YamlDecoder[o: ImmOrigin](Decoder, Movable):
+    """Streaming `Decoder` reading directly out of a parsed YAML arena."""
+
+    var data: Span[UInt8, Self.o]
+    var nodes: List[_YamlNode]
+    var cur: Int
+    var stack: List[_YamlFrame]
+
+    def __init__(
+        out self,
+        data: Span[UInt8, Self.o],
+        var nodes: List[_YamlNode],
+        root: Int,
+    ):
+        self.data = data
+        self.nodes = nodes^
+        self.cur = root
+        self.stack = List[_YamlFrame](capacity=8)
+
+    @always_inline
+    def decode_try_null(mut self) raises -> Bool:
+        return self.nodes[self.cur].kind == _YK_NULL
+
+    def decode_bool(mut self) raises -> Bool:
+        if self.nodes[self.cur].kind != _YK_BOOL:
+            raise Error("YAML: expected bool")
+        return self.nodes[self.cur].bool_val
+
+    def decode_int[dtype: DType](mut self) raises -> Scalar[dtype]:
+        var k = self.nodes[self.cur].kind
+        if k == _YK_INT:
+            var v = self.nodes[self.cur].int_val
+            if v < 0:
+                var mag = UInt64(0) - bitcast[DType.uint64](v)
+                return _narrow_int[dtype](mag, True)
+            return _narrow_int[dtype](UInt64(v), False)
+        if k == _YK_UINT:
+            return _narrow_int[dtype](self.nodes[self.cur].uint_val, False)
+        raise Error("YAML: expected integer")
+
+    def decode_float[dtype: DType](mut self) raises -> Scalar[dtype]:
+        var k = self.nodes[self.cur].kind
+        if k == _YK_FLOAT:
+            return Scalar[dtype](self.nodes[self.cur].float_val)
+        if k == _YK_INT:
+            return Scalar[dtype](Float64(self.nodes[self.cur].int_val))
+        if k == _YK_UINT:
+            return Scalar[dtype](Float64(self.nodes[self.cur].uint_val))
+        raise Error("YAML: expected number")
+
+    def decode_str(mut self) raises -> String:
+        var k = self.nodes[self.cur].kind
+        if k != _YK_STR:
+            raise Error("YAML: expected string")
+        if self.nodes[self.cur].str_owned_flag:
+            return self.nodes[self.cur].str_owned
+        return String(
+            unsafe_from_utf8=self.data[
+                self.nodes[self.cur].str_start : self.nodes[self.cur].str_end
+            ]
+        )
+
+    def decode_borrowed_str[bo: ImmOrigin](mut self) raises -> BorrowedStr[bo]:
+        if self.nodes[self.cur].kind != _YK_STR:
+            raise Error("YAML: expected string")
+        if not self.nodes[self.cur].str_owned_flag:
+            comptime if Span[UInt8, Self.o] == Span[UInt8, bo]:
+                var s = self.nodes[self.cur].str_start
+                var e = self.nodes[self.cur].str_end
+                var borrowed = Span[UInt8, bo](
+                    unsafe_ptr=self.data.unsafe_ptr()
+                    .unsafe_offset(s)
+                    .unsafe_origin_cast[bo](),
+                    length=e - s,
+                )
+                return BorrowedStr[bo](borrowed)
+        return BorrowedStr[bo](self.decode_str())
+
+    def decode_bytes(mut self) raises -> List[UInt8]:
+        var n = self.decode_seq_begin()
+        var out = List[UInt8](capacity=n if n > 0 else 0)
+        var first = True
+        while self.decode_seq_next(first):
+            first = False
+            out.append(self.decode_int[DType.uint8]())
+        return out^
+
+    def decode_seq_begin(mut self) raises -> Int:
+        if self.nodes[self.cur].kind != _YK_SEQ:
+            raise Error("YAML: expected sequence")
+        var n = len(self.nodes[self.cur].children)
+        self.stack.append(_YamlFrame(self.cur, 0))
+        return n
+
+    def decode_seq_next(mut self, first: Bool) raises -> Bool:
+        var top = len(self.stack) - 1
+        var node_idx = self.stack[top].node_idx
+        var c = self.stack[top].cursor
+        if c >= len(self.nodes[node_idx].children):
+            _ = self.stack.pop()
+            return False
+        self.cur = self.nodes[node_idx].children[c]
+        self.stack[top].cursor = c + 1
+        return True
+
+    def decode_map_begin(mut self) raises -> Int:
+        if self.nodes[self.cur].kind != _YK_MAP:
+            raise Error("YAML: expected mapping")
+        var n = len(self.nodes[self.cur].keys)
+        self.stack.append(_YamlFrame(self.cur, 0))
+        return n
+
+    def decode_map_next(mut self, first: Bool) raises -> Bool:
+        var top = len(self.stack) - 1
+        var node_idx = self.stack[top].node_idx
+        var c = self.stack[top].cursor
+        if c >= len(self.nodes[node_idx].keys):
+            _ = self.stack.pop()
+            return False
+        self.cur = self.nodes[node_idx].children[c]
+        self.stack[top].cursor = c + 1
+        return True
+
+    def decode_map_key(mut self) raises -> String:
+        var top = len(self.stack) - 1
+        var node_idx = self.stack[top].node_idx
+        var c = self.stack[top].cursor - 1
+        return self.nodes[node_idx].keys[c]
+
+    @always_inline
+    def decode_skip(mut self) raises:
+        pass
+
+
+# ===========================================================================
+# Public YAML deserialization API
+# ===========================================================================
+
+
+def from_yaml_borrowed[
+    T: MorphBase,
+    o: ImmOrigin,
+    rename: StaticString = "none",
+    skip_private: Bool = False,
+    default_if_missing: Bool = True,
+    strict: Bool = False,
+](data: Span[UInt8, o]) raises -> T:
+    """Deserialize YAML bytes into `T` with zero-copy `BorrowedStr[o]` support."""
+    var parser = _YamlParser(data)
+    var li = 0
+    var root = parser.parse_block(li, 0)
+    var dec = YamlDecoder(data, parser^.into_nodes(), root)
+    return decode_value[
+        T,
+        YamlDecoder[o],
+        rename=rename,
+        skip_private=skip_private,
+        default_if_missing=default_if_missing,
+        strict=strict,
+        no_optionals=False,
+    ](dec)
+
+
+def from_yaml_bytes[
+    T: MorphBase,
+    rename: StaticString = "none",
+    skip_private: Bool = False,
+    default_if_missing: Bool = True,
+    strict: Bool = False,
+](data: Span[UInt8, _]) raises -> T:
+    """Deserialize UTF-8 YAML bytes into `T`."""
+    return from_yaml_borrowed[
+        T,
+        rename=rename,
+        skip_private=skip_private,
+        default_if_missing=default_if_missing,
+        strict=strict,
+    ](data)
 
 
 def from_yaml[
-    T: Morphable,
+    T: MorphBase,
     rename: StaticString = "none",
     skip_private: Bool = False,
+    default_if_missing: Bool = True,
+    strict: Bool = False,
 ](yaml_str: String) raises -> T:
-    """Deserialize a YAML string into struct T.
-
-    Parses YAML, converts to intermediate JSON, then delegates
-    to the JSON reader for struct population.
-
-    Parameters:
-        T: The target struct type.
-        rename: Naming strategy applied to field names.
-        skip_private: If True, skip fields starting with ``_``.
-
-    Args:
-        yaml_str: A YAML string.
-
-    Returns:
-        A populated struct instance.
-    """
-    from morph.json.reader import read as _json_read
-
-    var json = _yaml_to_json(yaml_str)
-    return _json_read[T, rename=rename, skip_private=skip_private, default_if_missing=True](
-        json
-    )
-
-
-# ---------------------------------------------------------------------------
-# YAML -> JSON converter
-# ---------------------------------------------------------------------------
-
-
-def _yaml_to_json(yaml_str: String) raises -> String:
-    """Convert a YAML string to a JSON string.
-
-    Handles indentation-based mapping, block sequences, and scalars.
-    """
-    var lines = _split_lines(yaml_str)
-    var cleaned = List[String]()
-    var indents = List[Int]()
-
-    for li in range(len(lines)):
-        var raw = lines[li]
-        var data = raw.as_bytes()
-
-        var content_start = 0
-        while content_start < len(data) and (
-            data[content_start] == UInt8(ord(" "))
-            or data[content_start] == UInt8(ord("\t"))
-        ):
-            content_start += 1
-
-        if content_start >= len(data):
-            continue
-        if data[content_start] == UInt8(ord("#")):
-            continue
-
-        var content = _rstrip(_substr_bytes(data, content_start, len(data)))
-        if content.byte_length() == 0:
-            continue
-
-        var comment_pos = _find_unquoted_char(content, "#")
-        if comment_pos >= 0:
-            content = _rstrip(_substr_bytes(content.as_bytes(), 0, comment_pos))
-
-        cleaned.append(content^)
-        indents.append(content_start)
-
-    return _parse_mapping(cleaned, indents, 0, len(cleaned), 0)
-
-
-def _parse_mapping(
-    lines: List[String],
-    indents: List[Int],
-    start: Int,
-    end: Int,
-    base_indent: Int,
-) raises -> String:
-    """Parse a YAML mapping into a JSON object string."""
-    var out = String("{")
-    var first = True
-    var i = start
-
-    while i < end:
-        if indents[i] < base_indent:
-            break
-        if indents[i] > base_indent:
-            i += 1
-            continue
-
-        var line = lines[i]
-        var data = line.as_bytes()
-
-        if len(data) > 0 and data[0] == UInt8(ord("-")):
-            i += 1
-            continue
-
-        var colon_pos = _find_mapping_colon(line)
-        if colon_pos < 0:
-            i += 1
-            continue
-
-        var key = _rstrip(_substr_bytes(data, 0, colon_pos))
-        var val_part = String("")
-        if colon_pos + 1 < len(data):
-            val_part = _lstrip(_substr_bytes(data, colon_pos + 1, len(data)))
-
-        if not first:
-            out += ","
-        first = False
-        out += '"' + key + '":'
-
-        if val_part.byte_length() > 0:
-            var val_data = val_part.as_bytes()
-            if val_data[0] == UInt8(ord("[")):
-                out += _parse_flow_sequence(val_part)
-            else:
-                out += _yaml_scalar_to_json(val_part)
-            i += 1
-        else:
-            var child_start = i + 1
-            var child_end = child_start
-            while child_end < end and indents[child_end] > base_indent:
-                child_end += 1
-
-            if child_start < child_end:
-                var child_indent = indents[child_start]
-                var child_line = lines[child_start]
-                var child_data = child_line.as_bytes()
-
-                if len(child_data) > 0 and child_data[0] == UInt8(ord("-")):
-                    out += _parse_sequence(lines, indents, child_start, child_end, child_indent)
-                else:
-                    out += _parse_mapping(lines, indents, child_start, child_end, child_indent)
-            else:
-                out += '""'
-            i = child_end
-
-    out += "}"
-    return out^
-
-
-def _parse_sequence(
-    lines: List[String],
-    indents: List[Int],
-    start: Int,
-    end: Int,
-    base_indent: Int,
-) raises -> String:
-    """Parse a YAML block sequence into a JSON array string."""
-    var out = String("[")
-    var first = True
-    var i = start
-
-    while i < end:
-        if indents[i] < base_indent:
-            break
-        if indents[i] > base_indent:
-            i += 1
-            continue
-
-        var line = lines[i]
-        var data = line.as_bytes()
-
-        if len(data) < 2 or data[0] != UInt8(ord("-")):
-            i += 1
-            continue
-
-        var item_start = 1
-        while item_start < len(data) and data[item_start] == UInt8(ord(" ")):
-            item_start += 1
-
-        var item = _substr_bytes(data, item_start, len(data))
-
-        if not first:
-            out += ","
-        first = False
-        out += _yaml_scalar_to_json(item)
-        i += 1
-
-    out += "]"
-    return out^
-
-
-def _parse_flow_sequence(val: String) raises -> String:
-    """Parse a YAML flow sequence [a, b, c] to JSON array."""
-    var data = val.as_bytes()
-    if len(data) < 2:
-        return "[]"
-
-    var items = List[String]()
-    var current = String("")
-    var depth = 0
-    var in_str = False
-    var str_ch = UInt8(0)
-
-    for i in range(len(data)):
-        var ch = data[i]
-        if in_str:
-            current += chr(Int(ch))
-            if ch == str_ch and (i == 0 or data[i - 1] != UInt8(ord("\\"))):
-                in_str = False
-            continue
-
-        if ch == UInt8(ord('"')) or ch == UInt8(ord("'")):
-            in_str = True
-            str_ch = ch
-            current += chr(Int(ch))
-        elif ch == UInt8(ord("[")):
-            depth += 1
-            if depth > 1:
-                current += "["
-        elif ch == UInt8(ord("]")):
-            depth -= 1
-            if depth == 0:
-                var stripped = _strip_str(current)
-                if stripped.byte_length() > 0:
-                    items.append(stripped^)
-                break
-            else:
-                current += "]"
-        elif ch == UInt8(ord(",")) and depth == 1:
-            var stripped = _strip_str(current)
-            if stripped.byte_length() > 0:
-                items.append(stripped^)
-            current = String("")
-        else:
-            current += chr(Int(ch))
-
-    var out = String("[")
-    for ii in range(len(items)):
-        if ii > 0:
-            out += ","
-        out += _yaml_scalar_to_json(items[ii])
-    out += "]"
-    return out^
-
-
-def _yaml_scalar_to_json(val: String) raises -> String:
-    """Convert a YAML scalar value to JSON representation."""
-    if val == "null" or val == "~" or val == "Null" or val == "NULL":
-        return "null"
-    if val == "true" or val == "True" or val == "TRUE" or val == "yes" or val == "on":
-        return "true"
-    if val == "false" or val == "False" or val == "FALSE" or val == "no" or val == "off":
-        return "false"
-
-    var data = val.as_bytes()
-    if len(data) == 0:
-        return "null"
-
-    if data[0] == UInt8(ord('"')):
-        return val
-
-    if data[0] == UInt8(ord("'")):
-        var content = String("")
-        for i in range(1, len(data)):
-            if data[i] == UInt8(ord("'")):
-                break
-            content += chr(Int(data[i]))
-        return '"' + content + '"'
-
-    var is_number = True
-    var has_dot = False
-    var start = 0
-    if data[0] == UInt8(ord("-")) or data[0] == UInt8(ord("+")):
-        start = 1
-    if start >= len(data):
-        is_number = False
-
-    for i in range(start, len(data)):
-        var ch = data[i]
-        if ch == UInt8(ord(".")):
-            if has_dot:
-                is_number = False
-                break
-            has_dot = True
-        elif ch < UInt8(ord("0")) or ch > UInt8(ord("9")):
-            is_number = False
-            break
-
-    if is_number:
-        return val
-
-    var out = String('"')
-    for i in range(len(data)):
-        var ch = data[i]
-        if ch == UInt8(ord('"')):
-            out += '\\"'
-        elif ch == UInt8(ord("\\")):
-            out += "\\\\"
-        else:
-            out += chr(Int(ch))
-    out += '"'
-    return out^
-
-
-# ---------------------------------------------------------------------------
-# String helpers
-# ---------------------------------------------------------------------------
-
-
-def _split_lines(s: String) -> List[String]:
-    var lines = List[String]()
-    var current = String("")
-    var data = s.as_bytes()
-    for i in range(len(data)):
-        if data[i] == UInt8(ord("\n")):
-            lines.append(current^)
-            current = String("")
-        else:
-            current += chr(Int(data[i]))
-    if current.byte_length() > 0:
-        lines.append(current^)
-    return lines^
-
-
-def _substr_bytes(data: Span[UInt8, _], start: Int, end: Int) -> String:
-    var out = String("")
-    for i in range(start, end):
-        out += chr(Int(data[i]))
-    return out^
-
-
-def _rstrip(s: String) -> String:
-    var data = s.as_bytes()
-    var end = len(data)
-    while end > 0 and (
-        data[end - 1] == UInt8(ord(" "))
-        or data[end - 1] == UInt8(ord("\t"))
-        or data[end - 1] == UInt8(ord("\r"))
-    ):
-        end -= 1
-    return _substr_bytes(data, 0, end)
-
-
-def _lstrip(s: String) -> String:
-    var data = s.as_bytes()
-    var start = 0
-    while start < len(data) and (
-        data[start] == UInt8(ord(" ")) or data[start] == UInt8(ord("\t"))
-    ):
-        start += 1
-    return _substr_bytes(data, start, len(data))
-
-
-def _strip_str(s: String) -> String:
-    return _lstrip(_rstrip(s))
-
-
-def _find_mapping_colon(line: String) -> Int:
-    """Find colon in 'key: value' that isn't inside a string."""
-    var data = line.as_bytes()
-    var in_str = False
-    var str_ch = UInt8(0)
-    for i in range(len(data)):
-        var ch = data[i]
-        if in_str:
-            if ch == str_ch:
-                in_str = False
-            continue
-        if ch == UInt8(ord('"')) or ch == UInt8(ord("'")):
-            in_str = True
-            str_ch = ch
-            continue
-        if ch == UInt8(ord(":")):
-            if i + 1 < len(data) and data[i + 1] == UInt8(ord(" ")):
-                return i
-            if i + 1 == len(data):
-                return i
-    return -1
-
-
-def _find_unquoted_char(s: String, target: String) -> Int:
-    """Find target char outside of quotes."""
-    var data = s.as_bytes()
-    var t = target.as_bytes()[0]
-    var in_str = False
-    var str_ch = UInt8(0)
-    for i in range(len(data)):
-        var ch = data[i]
-        if in_str:
-            if ch == str_ch:
-                in_str = False
-            continue
-        if ch == UInt8(ord('"')) or ch == UInt8(ord("'")):
-            in_str = True
-            str_ch = ch
-            continue
-        if ch == t:
-            return i
-    return -1
+    """Deserialize a YAML 1.2 string into struct `T`."""
+    return from_yaml_bytes[
+        T,
+        rename=rename,
+        skip_private=skip_private,
+        default_if_missing=default_if_missing,
+        strict=strict,
+    ](yaml_str.as_bytes())
+
+
+def try_from_yaml[
+    T: MorphBase,
+    rename: StaticString = "none",
+    skip_private: Bool = False,
+    default_if_missing: Bool = True,
+    strict: Bool = False,
+](yaml_str: String) -> Optional[T]:
+    """Non-raising variant of `from_yaml`; returns `None` on any error."""
+    try:
+        return from_yaml[
+            T,
+            rename=rename,
+            skip_private=skip_private,
+            default_if_missing=default_if_missing,
+            strict=strict,
+        ](yaml_str)
+    except:
+        return None
+
+
+def from_yaml_file[
+    T: MorphBase,
+    rename: StaticString = "none",
+    skip_private: Bool = False,
+    default_if_missing: Bool = True,
+    strict: Bool = False,
+](path: String) raises -> T:
+    """Read and deserialize a YAML file at `path` into `T`."""
+    var bytes = read_file_bytes(path)
+    return from_yaml_bytes[
+        T,
+        rename=rename,
+        skip_private=skip_private,
+        default_if_missing=default_if_missing,
+        strict=strict,
+    ](bytes)

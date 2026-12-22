@@ -1,15 +1,11 @@
-"""YAML serialization/deserialization for Mojo structs.
+"""Pure-Mojo YAML 1.2 serialization and deserialization via reflection."""
 
-Supports scalars, Optional, List, and nested structs using indentation-based
-YAML subset (no anchors, aliases, tags, or multi-document streams).
-
-Usage::
-
-    from morph.yaml import to_yaml, from_yaml
-
-    var yaml = to_yaml(config)
-    var cfg = from_yaml[Config](yaml_str)
-"""
-
-from .writer import to_yaml
-from .reader import from_yaml
+from .writer import to_yaml, to_yaml_bytes, to_yaml_file
+from .reader import (
+    YamlDecoder,
+    from_yaml,
+    from_yaml_bytes,
+    from_yaml_borrowed,
+    from_yaml_file,
+    try_from_yaml,
+)

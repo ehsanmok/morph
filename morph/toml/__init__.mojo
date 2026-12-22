@@ -1,14 +1,11 @@
-"""TOML serialization/deserialization for Mojo structs.
+"""Pure-Mojo TOML 1.0 serialization and deserialization via reflection."""
 
-Supports scalars, Optional, List, and nested structs.
-
-Usage::
-
-    from morph.toml import to_toml, from_toml
-
-    var toml = to_toml(config)
-    var cfg = from_toml[Config](toml_str)
-"""
-
-from .writer import to_toml
-from .reader import from_toml
+from .writer import to_toml, to_toml_bytes, to_toml_file
+from .reader import (
+    TomlDecoder,
+    from_toml,
+    from_toml_bytes,
+    from_toml_borrowed,
+    from_toml_file,
+    try_from_toml,
+)
