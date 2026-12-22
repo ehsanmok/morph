@@ -465,11 +465,8 @@ struct ByteReader[o: ImmOrigin](Movable):
         self.skip_ws()
         if self.pos + 4 <= len(self.data):
             var p = self.data.unsafe_ptr().unsafe_offset(self.pos)
-            if (
-                p[0] == 0x6E  # n
-                and p[1] == 0x75  # u
-                and p[2] == 0x6C  # l
-                and p[3] == 0x6C  # l
+            if p.unsafe_load[width=4, alignment=1](0) == SIMD[DType.uint8, 4](
+                0x6E, 0x75, 0x6C, 0x6C
             ):
                 self.pos += 4
                 return True
@@ -481,22 +478,17 @@ struct ByteReader[o: ImmOrigin](Movable):
         var n = len(self.data)
         if self.pos + 4 <= n:
             var p = self.data.unsafe_ptr().unsafe_offset(self.pos)
-            if (
-                p[0] == 0x74  # t
-                and p[1] == 0x72  # r
-                and p[2] == 0x75  # u
-                and p[3] == 0x65  # e
+            if p.unsafe_load[width=4, alignment=1](0) == SIMD[DType.uint8, 4](
+                0x74, 0x72, 0x75, 0x65
             ):
                 self.pos += 4
                 return True
         if self.pos + 5 <= n:
             var p = self.data.unsafe_ptr().unsafe_offset(self.pos)
             if (
-                p[0] == 0x66  # f
-                and p[1] == 0x61  # a
-                and p[2] == 0x6C  # l
-                and p[3] == 0x73  # s
-                and p[4] == 0x65  # e
+                p.unsafe_load[width=4, alignment=1](0)
+                == SIMD[DType.uint8, 4](0x66, 0x61, 0x6C, 0x73)
+                and p.unsafe_offset(4)[] == 0x65
             ):
                 self.pos += 5
                 return False
@@ -692,7 +684,9 @@ struct ByteReader[o: ImmOrigin](Movable):
             raise Error("unexpected EOF reading u16")
         var p = self.data.unsafe_ptr().unsafe_offset(self.pos)
         self.pos += 2
-        return (UInt16(p[0]) << 8) | UInt16(p[1])
+        return (UInt16(p.unsafe_offset(0)[]) << 8) | UInt16(
+            p.unsafe_offset(1)[]
+        )
 
     @always_inline
     def read_be32(mut self) raises -> UInt32:
@@ -701,10 +695,10 @@ struct ByteReader[o: ImmOrigin](Movable):
         var p = self.data.unsafe_ptr().unsafe_offset(self.pos)
         self.pos += 4
         return (
-            (UInt32(p[0]) << 24)
-            | (UInt32(p[1]) << 16)
-            | (UInt32(p[2]) << 8)
-            | UInt32(p[3])
+            (UInt32(p.unsafe_offset(0)[]) << 24)
+            | (UInt32(p.unsafe_offset(1)[]) << 16)
+            | (UInt32(p.unsafe_offset(2)[]) << 8)
+            | UInt32(p.unsafe_offset(3)[])
         )
 
     @always_inline
@@ -714,14 +708,14 @@ struct ByteReader[o: ImmOrigin](Movable):
         var p = self.data.unsafe_ptr().unsafe_offset(self.pos)
         self.pos += 8
         return (
-            (UInt64(p[0]) << 56)
-            | (UInt64(p[1]) << 48)
-            | (UInt64(p[2]) << 40)
-            | (UInt64(p[3]) << 32)
-            | (UInt64(p[4]) << 24)
-            | (UInt64(p[5]) << 16)
-            | (UInt64(p[6]) << 8)
-            | UInt64(p[7])
+            (UInt64(p.unsafe_offset(0)[]) << 56)
+            | (UInt64(p.unsafe_offset(1)[]) << 48)
+            | (UInt64(p.unsafe_offset(2)[]) << 40)
+            | (UInt64(p.unsafe_offset(3)[]) << 32)
+            | (UInt64(p.unsafe_offset(4)[]) << 24)
+            | (UInt64(p.unsafe_offset(5)[]) << 16)
+            | (UInt64(p.unsafe_offset(6)[]) << 8)
+            | UInt64(p.unsafe_offset(7)[])
         )
 
     @always_inline
