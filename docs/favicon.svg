@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="f-grad-a" x1="6" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c4b5fd"/>
+      <stop offset="50%" stop-color="#8b5cf6"/>
+      <stop offset="100%" stop-color="#4f46e5"/>
+    </linearGradient>
+    <linearGradient id="f-grad-b" x1="58" y1="8" x2="10" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#7c3aed"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="#0d1117"/>
+  <g transform="translate(4,4)">
+    <polygon points="28,3 51,16.5 51,39.5 28,53 5,39.5 5,16.5" fill="url(#f-grad-a)" fill-opacity="0.22" stroke="url(#f-grad-a)" stroke-width="2.6" stroke-linejoin="round"/>
+    <polygon points="28,3 51,16.5 28,28 5,16.5" fill="url(#f-grad-b)" fill-opacity="0.5"/>
+    <polygon points="28,28 51,16.5 51,39.5 28,53" fill="url(#f-grad-a)" fill-opacity="0.8"/>
+    <polygon points="28,15 39,28 28,41 17,28" fill="#ffffff" fill-opacity="0.95"/>
+    <polygon points="28,20 34,28 28,36 22,28" fill="url(#f-grad-a)"/>
+  </g>
+</svg>

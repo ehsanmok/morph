@@ -1,0 +1,64 @@
+[site]
+title = "morph — Zero-Dependency Compile-Time Serde, Config & Validation for Mojo"
+description = "Reflection-powered serialization, deserialization, layered config, validation, JSON Schema, and direct struct transforms across 9 formats in pure Mojo 1.3+."
+repository = "https://github.com/ehsanmok/morph"
+
+[theme]
+preset = "midnight"
+mode = "auto"
+accent = "#8b5cf6"
+logo = "docs/logo.svg"
+favicon = "docs/favicon.svg"
+custom_css = "docs/brand.css"
+footer = "morph v1.0.0 · Pure Mojo · MIT"
+
+[nav]
+order = [
+  "prelude",
+  "serde",
+  "json",
+  "ndjson",
+  "toml",
+  "yaml",
+  "csv",
+  "env",
+  "cli",
+  "config",
+  "msgpack",
+  "cbor",
+  "schema",
+  "validate",
+  "transform",
+  "reflect",
+  "rename",
+  "format",
+]
+hide = [
+  "_internal",
+  "morph._internal",
+]
+links = [
+  "Getting Started|/docs/getting-started/index.html",
+  "Tutorials|/docs/tutorial/01-core-serde/index.html",
+  "Architecture|/docs/architecture/index.html",
+  "Benchmarks|/docs/performance/index.html",
+]
+
+[pages]
+dir = "docs"
+title = "Guides"
+sections = ["Start Here", "Tutorials", "Deep Dives", "Reference"]
+
+[llms]
+enabled = true
+summary = "Zero-dependency pure-Mojo 1.3+ serialization, deserialization, configuration, validation, JSON Schema, and compile-time struct transformation library supporting 9 formats: JSON, NDJSON, TOML, YAML, CSV, .env/ENV, CLI, MessagePack, and RFC 8949 CBOR."
+notes = """
+Inside a clone of morph, pass `-I .` (`pixi run mojo -I . file.mojo` or `pixi run tests`).
+Key rules:
+(1) `from morph.prelude import *` re-exports core serialization/deserialization helpers across all formats, `BorrowedStr`, `RawJson`, `ConfigLoader`, `Validator`, `Validatable`, `generate_schema`, `as_type`, `replace`, `merge`, `diff`, `load_file`, and `save_file`.
+(2) Structs do NOT need to implement `Defaultable` unless `default_if_missing=True` is requested; morph initializes fields in-place via `MaybeUninit[T]` + `FieldMask` with exception-safe partial cleanup.
+(3) Use `BorrowedStr[o]` with `from_json_borrowed`, `from_ndjson_borrowed`, `from_csv_borrowed`, `from_msgpack_borrowed`, or `from_cbor_borrowed` for zero-copy string slices tied to the input buffer origin (>1 GB/s).
+(4) Custom format-agnostic codecs implement `MorphSerialize` / `MorphDeserialize` (working across JSON, NDJSON, TOML, YAML, MessagePack, and CBOR); string-based hooks implement `Serializable` / `Deserializable`.
+(5) `ConfigLoader[T]` overlays partial TOML, YAML, JSON, `.env`, OS environment variables, and CLI arguments in order and validates recursively via `build_validated()`.
+(6) `morph.transform` (`as_type`, `replace`, `merge`, `diff`, `struct_equal`, `clone`) operates directly via compile-time struct reflection with zero intermediate serialization (~3 ns for `as_type`).
+"""
