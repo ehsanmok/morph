@@ -5,6 +5,8 @@ overhead) and an `InlineArray[UInt64, words]` for larger structs, so `morph`
 never imposes a hard 64-field ceiling.
 """
 
+from std.builtin.rebind import downcast
+
 comptime _Base = Deinitable & Movable
 
 
