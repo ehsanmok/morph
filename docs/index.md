@@ -17,8 +17,8 @@ You define an ordinary Mojo struct with `@fieldwise_init`, and `morph` generates
 | :--- | :--- |
 | Struct reflection | Works on any `@fieldwise_init` struct through `reflect[T]`; `Defaultable` is optional. |
 | Nine formats | JSON, NDJSON, TOML 1.0, YAML 1.2, CSV/TSV, `.env`/OS env, CLI flags, MessagePack, and RFC 8949 CBOR. |
-| Zero-copy strings | `BorrowedStr[o]` slices directly into the input buffer across JSON, NDJSON, CSV, MessagePack, and CBOR (1.1 to 1.8 GB/s). |
-| Streaming I/O | Direct `ByteWriter`, Schubfach `dtoa`, and SIMD scanners reach 1.8 to 2.2 GB/s encode and 1.1 to 1.8 GB/s decode. |
+| Zero-copy strings | `BorrowedStr[o]` slices directly into the input buffer across JSON, NDJSON, CSV, MessagePack, and CBOR (1.1 to 2.2 GB/s). |
+| Streaming I/O | Direct `ByteWriter`, Schubfach `dtoa`, and SIMD scanners reach 1.8 to 2.2 GB/s encode and 1.1 to 2.2 GB/s decode. |
 | Layered config | `ConfigLoader[T]` applies defaults, TOML/YAML/JSON files, `.env`, OS environment variables, CLI flags, and recursive validation in order. |
 | Direct transforms | `as_type`, `replace`, `merge`, `diff`, `struct_equal`, and `clone` run via compile-time reflection with no JSON round-trip (about 3 ns for `as_type`). |
 | Custom codecs | Implement `MorphSerialize` and `MorphDeserialize` once to customize encoding across every text and binary format. |

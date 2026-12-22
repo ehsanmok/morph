@@ -162,7 +162,7 @@ def parse_event(raw: String) raises:
     var owned_copy: String = ev.kind.to_owned()
 ```
 
-On the benchmark `User` struct, switching from `String` to `BorrowedStr[o]` increases JSON decode throughput from 867 MB/s to 1,813 MB/s.
+On the benchmark `User` struct, switching from `String` to `BorrowedStr[o]` increases JSON decode throughput from 951 MB/s to 2,222 MB/s.
 
 ## Opaque subtrees with `RawJson[o]`
 
@@ -187,7 +187,7 @@ def forward(raw: String) raises -> String:
 
 ## Output buffer reuse with `to_json_into`
 
-In request loops or batch exporters, reuse a `JsonEncoder` across messages to avoid allocating a fresh buffer on each call (1,764 MB/s on the benchmark struct):
+In request loops or batch exporters, reuse a `JsonEncoder` across messages to avoid allocating a fresh buffer on each call (1,842 MB/s on the benchmark struct):
 
 ```mojo
 from morph.json import JsonEncoder, to_json_into

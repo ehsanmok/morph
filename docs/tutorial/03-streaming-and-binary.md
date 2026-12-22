@@ -52,7 +52,7 @@ def parse_tsv(tsv_text: String) raises -> List[Metric]:
 
 ## NDJSON / JSONL (`morph.ndjson`)
 
-NDJSON writes one compact JSON object per line and skips empty lines on read, making it suited for structured logs, event streams, and dataset manifests (1,270 MB/s decode on 1,000 rows):
+NDJSON writes one compact JSON object per line and skips empty lines on read, making it suited for structured logs, event streams, and dataset manifests (1,468 MB/s decode on 1,000 rows):
 
 ```mojo
 from morph.ndjson import to_ndjson, from_ndjson, from_ndjson_borrowed
@@ -72,8 +72,8 @@ def ndjson_demo(rows: List[Metric]) raises:
 `morph.msgpack` is a pure-Mojo MessagePack encoder and decoder supporting fixint, `int8` to `int64`, `uint8` to `uint64`, `float32`, `float64`, fixstr and `str8`/`str16`/`str32`, `bin8`/`bin16`/`bin32`, fixarray and `array16`/`array32`, fixmap and `map16`/`map32`, nil, and bool.
 
 Choose between two wire layouts at compile time:
-- Named map mode (default): encodes field names as map keys, supports schema evolution, `rename`, `skip_private`, `omit_none`, `strict`, and `default_if_missing` (1,968 MB/s encode).
-- Positional array mode (`as_array=True`): omits field names, shrinks payloads by roughly 45% relative to JSON (174 bytes vs 314 bytes on the benchmark struct), and reaches 2,059 MB/s encode and 1,549 MB/s zero-copy decode.
+- Named map mode (default): encodes field names as map keys, supports schema evolution, `rename`, `skip_private`, `omit_none`, `strict`, and `default_if_missing` (2,078 MB/s encode).
+- Positional array mode (`as_array=True`): omits field names, shrinks payloads by roughly 45% relative to JSON (174 bytes vs 314 bytes on the benchmark struct), and reaches 1,957 MB/s encode and 1,698 MB/s zero-copy decode.
 
 ```mojo
 from morph.msgpack import to_msgpack, from_msgpack, from_msgpack_borrowed
@@ -94,7 +94,7 @@ def msgpack_demo(user: User) raises:
 
 ## RFC 8949 CBOR (`morph.cbor`)
 
-`morph.cbor` implements RFC 8949 major types 0 through 7, IEEE 754 half-precision `float16` decoding, semantic tag skipping (major type 6), indefinite-length byte/text/array/map streams terminated by `0xFF`, and both map and `as_array=True` layouts (2,202 MB/s encode, 1,060 MB/s zero-copy decode):
+`morph.cbor` implements RFC 8949 major types 0 through 7, IEEE 754 half-precision `float16` decoding, semantic tag skipping (major type 6), indefinite-length byte/text/array/map streams terminated by `0xFF`, and both map and `as_array=True` layouts (2,242 MB/s encode, 1,077 MB/s zero-copy decode):
 
 ```mojo
 from morph.cbor import to_cbor, from_cbor, from_cbor_borrowed

@@ -113,15 +113,15 @@ Measured with `pixi run bench` (`Mojo 1.3.0`, `mojo build -O3`) and [`benchmarks
 | Benchmark | `reflect-cpp` (C++20 `-O3`) | `morph v1.0.0` (owned) | `morph` (borrowed / reuse) | vs `reflect-cpp` | vs `v0.2.3` |
 | :--- | ---: | ---: | ---: | ---: | ---: |
 | `json_write_compact` | 413 ns (759 MB/s) | **288 ns** (1,090 MB/s) | **170 ns** (1,842 MB/s) | **1.43x** (**2.43x**) | **6.9x** |
-| `json_write_pretty` | 434 ns (1,027 MB/s) | **301 ns** (1,316 MB/s) | — | **1.44x** | **35.6x** |
+| `json_write_pretty` | 434 ns (1,027 MB/s) | **336 ns** (1,179 MB/s) | — | **1.29x** | **31.9x** |
 | `json_write_camelCase` | 404 ns (770 MB/s) | **290 ns** (1,072 MB/s) | — | **1.39x** | **9.0x** |
 | `json_read` | 484 ns (649 MB/s) | **330 ns** (951 MB/s) | **141 ns** (2,222 MB/s) | **1.47x** (**3.43x**) | **19.6x** (**45.8x**) |
-| `toml_write` / `read` | 2,724 / 3,439 ns | **363 / 2,454 ns** | — | **7.50x / 1.40x** | **4.1x / 5.2x** |
-| `yaml_write` / `read` | 32,547 / 48,611 ns | **502 / 3,446 ns** | — | **64.8x / 14.1x** | **1.8x / 4.0x** |
-| `csv_read_1000rows` | — | **61,866 ns** (603 MB/s) | **49,521 ns** (753 MB/s) | — | **20.4x** (**25.5x**) |
+| `toml_write` / `read` | 2,724 / 3,439 ns | **370 / 2,541 ns** | — | **7.36x / 1.35x** | **4.0x / 5.0x** |
+| `yaml_write` / `read` | 32,547 / 48,611 ns | **626 / 3,551 ns** | — | **52.0x / 13.7x** | **1.4x / 3.9x** |
+| `csv_read_1000rows` | — | **62,689 ns** (595 MB/s) | **49,521 ns** (753 MB/s) | — | **20.1x** (**25.5x**) |
 | `ndjson_read_1000rows` | — | **53,989 ns** (1,468 MB/s) | — | — | New in v1.0 |
 | `msgpack_write` / `read` (`map`) | 369 / 558 ns | **126 / 469 ns** | — | **2.93x / 1.19x** | New in v1.0 |
-| `msgpack_write` / `read` (`arr`) | 218 / 491 ns | **85 / 281 ns** | **102 ns** (1,698 MB/s) | **2.56x / 1.75x** (**4.81x**) | New in v1.0 |
+| `msgpack_write` / `read` (`arr`) | 218 / 491 ns | **89 / 281 ns** | **102 ns** (1,698 MB/s) | **2.45x / 1.75x** (**4.81x**) | New in v1.0 |
 | `cbor_write` / `read` (`map`) | 1,073 / 3,771 ns | **116 / 550 ns** | — | **9.25x / 6.86x** | New in v1.0 |
 | `cbor_write` / `read` (`arr`) | 784 / 2,327 ns | **78 / 341 ns** | **162 ns** (1,077 MB/s) | **10.1x / 6.82x** (**14.4x**) | New in v1.0 |
 | `transform_as_type` | 305 ns | **~3 ns** | — | **~100x** | **>1,000x** |
