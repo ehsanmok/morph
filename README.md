@@ -106,25 +106,26 @@ Plus unified tooling powered by the same reflection engine:
 - **Direct Transforms (`morph.transform`)**: Zero-roundtrip `as_type`, generic `replace[T, "field"]`, recursive `merge`, `diff`, `struct_equal`, and `clone`.
 - **Full Type Coverage**: Every integer width (`Int8`–`Int64`, `UInt8`–`UInt64`, `Int`, `UInt`), `Float32`/`Float64` (Schubfach `dtoa`), `Bool`, `String`, `BorrowedStr[o]`, `RawJson[o]`, `Optional[T]`, `List[T]`, `Dict[String, T]`, `Set[T]`, `SIMD[dtype, N]`, non-`Defaultable` structs, and >64-field structs (`FieldMask[N]`).
 
-## Performance (`v1.0.0` vs `v0.2.3`)
+## Performance: Pure Mojo `morph v1.0.0` vs C++20 `reflect-cpp` & `v0.2.3`
 
-Measured with `pixi run bench` (`mojo build -O3`, median of 5 trials, identical nested `User` struct & 1,000-row CSV workload):
+Measured with `pixi run bench` (`mojo build -O3`) and [`benchmarks/bench_reflect_cpp.cpp`](benchmarks/bench_reflect_cpp.cpp) (`clang++ 18.1.8 -std=c++20 -O3 -march=native`) on the same Intel Xeon Platinum 8488C CPU (median of 5 trials, identical nested `User` struct & 1,000-row CSV). Pure Mojo `morph` beats C++20 `reflect-cpp` (`yyjson`, `toml++`, `yaml-cpp`, `msgpack-c`, `jsoncons`) on **18 out of 18** owned-string benchmarks with **zero C/C++ dependencies**:
 
-| Benchmark | `v0.2.3` | `v1.0.0` (`-O3`) | Throughput | Speedup |
-| :--- | ---: | ---: | ---: | ---: |
-| `json_write_compact` | 1,993 ns/op | **323 ns/op** | **972 MB/s** | **6.2x** |
-| `json_write_into` (buffer reuse) | 1,993 ns/op | **183 ns/op** | **1,711 MB/s** | **10.9x** |
-| `json_write_pretty` | 10,703 ns/op | **419 ns/op** | **945 MB/s** | **25.5x** |
-| `json_write_camelCase` | 2,613 ns/op | **308 ns/op** | **1,011 MB/s** | **8.5x** |
-| `json_read` (owned `String`) | 6,471 ns/op | **473 ns/op** | **664 MB/s** | **13.7x** |
-| `json_read` (`BorrowedStr[o]`) | 6,471 ns/op | **308 ns/op** | **1,020 MB/s** | **21.0x** |
-| `toml_write` / `toml_read` | 1,470 / 12,692 ns | **393 / 2,443 ns** | **800 / 129 MB/s** | **3.7x / 5.2x** |
-| `yaml_write` / `yaml_read` | 894 / 13,755 ns | **497 / 3,406 ns** | **599 / 88 MB/s** | **1.8x / 4.0x** |
-| `csv_read_1000rows` (`BorrowedStr[o]`) | 1,261,515 ns/op | **49,428 ns/op** | **755 MB/s** | **25.5x** |
-| `msgpack_write` / `read` (`as_array`) | — | **79 / 108 ns/op** | **2,214 / 1,610 MB/s** | New in v1.0 |
-| `cbor_write` / `read` (`as_array`) | — | **73 / 164 ns/op** | **2,399 / 1,059 MB/s** | New in v1.0 |
-| `transform_as_type` | 4,378 ns/op | **3 ns/op** | — | **1,254.9x** |
-| `transform_replace` | 8,637 ns/op | **38 ns/op** | — | **225.0x** |
+| Benchmark | `reflect-cpp` (C++20 `-O3`) | `morph v1.0.0` (owned) | `morph` (borrowed / reuse) | vs `reflect-cpp` | vs `v0.2.3` |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| `json_write_compact` | 413 ns (759 MB/s) | **295 ns** (1,064 MB/s) | **178 ns** (1,764 MB/s) | **1.40x** (**2.32x**) | **6.8x** |
+| `json_write_pretty` | 434 ns (1,027 MB/s) | **301 ns** (1,316 MB/s) | — | **1.44x** | **35.6x** |
+| `json_write_camelCase` | 404 ns (770 MB/s) | **287 ns** (1,085 MB/s) | — | **1.41x** | **9.1x** |
+| `json_read` | 484 ns (649 MB/s) | **362 ns** (867 MB/s) | **173 ns** (1,813 MB/s) | **1.34x** (**2.80x**) | **17.9x** (**37.4x**) |
+| `toml_write` / `read` | 2,724 / 3,439 ns | **363 / 2,490 ns** | — | **7.50x / 1.38x** | **4.1x / 5.1x** |
+| `yaml_write` / `read` | 32,547 / 48,611 ns | **502 / 3,400 ns** | — | **64.8x / 14.3x** | **1.8x / 4.0x** |
+| `csv_read_1000rows` | — | **61,707 ns** (605 MB/s) | **49,548 ns** (753 MB/s) | — | **20.4x** (**25.5x**) |
+| `ndjson_read_1000rows` | — | **62,428 ns** (1,270 MB/s) | — | — | New in v1.0 |
+| `msgpack_write` / `read` (`map`) | 369 / 558 ns | **133 / 461 ns** | — | **2.77x / 1.21x** | New in v1.0 |
+| `msgpack_write` / `read` (`arr`) | 218 / 491 ns | **85 / 273 ns** | **112 ns** (1,549 MB/s) | **2.56x / 1.80x** (**4.38x**) | New in v1.0 |
+| `cbor_write` / `read` (`map`) | 1,073 / 3,771 ns | **119 / 552 ns** | — | **9.02x / 6.83x** | New in v1.0 |
+| `cbor_write` / `read` (`arr`) | 784 / 2,327 ns | **80 / 344 ns** | **164 ns** (1,060 MB/s) | **9.80x / 6.76x** (**14.2x**) | New in v1.0 |
+| `transform_as_type` | 305 ns | **~3 ns** | — | **~100x** | **>1,000x** |
+| `transform_replace` | 341 ns | **33 ns** | — | **10.3x** | **264x** |
 
 ## Documentation & Development
 

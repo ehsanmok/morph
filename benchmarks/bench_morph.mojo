@@ -1,11 +1,13 @@
 """Reproducible benchmark suite comparing morph v1.0.0 across all formats.
 
 Measures exact ns/op and MB/s using ``perf_counter_ns()`` with warmup and
-median-of-5 reporting against identical workloads to the v0.2.3 baseline.
+median-of-5 reporting against identical workloads to both morph v0.2.3 and
+upstream C++20 reflect-cpp.
 
 Run via ``pixi run bench``.
 """
 
+from std.benchmark import keep
 from std.collections import List, Optional
 from std.time import perf_counter_ns
 from morph.json import (
@@ -14,8 +16,6 @@ from morph.json import (
     to_json_into,
     from_json,
     from_json_borrowed,
-    write,
-    read,
 )
 from morph.ndjson import to_ndjson, from_ndjson
 from morph.toml import to_toml, from_toml
@@ -180,6 +180,282 @@ def _report(name: String, ns_op: Float64, bytes_per_op: Int, baseline_ns: Float6
     print(line)
 
 
+@no_inline
+def _bench_json(u: User, j_compact: String, j_pretty: String, j_camel: String, iters: Int) raises -> Int:
+    var sink: Int = 0
+    var trials = List[Float64]()
+
+    for _ in range(5):
+        var t0 = perf_counter_ns()
+        for _ in range(iters):
+            var s = to_json(u)
+            sink += s.byte_length()
+        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
+    _report("json_write_compact", _median5(trials), j_compact.byte_length(), 1993.0)
+
+    trials.clear()
+    var enc = JsonEncoder[False](capacity=512)
+    for _ in range(5):
+        var t0 = perf_counter_ns()
+        for _ in range(iters):
+            enc.w.pos = 0
+            to_json_into(enc, u)
+            sink += enc.w.pos
+        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
+    _report("json_write_into (reuse)", _median5(trials), j_compact.byte_length(), 1993.0)
+
+    trials.clear()
+    for _ in range(5):
+        var t0 = perf_counter_ns()
+        for _ in range(iters):
+            var s = to_json[pretty=True](u)
+            sink += s.byte_length()
+        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
+    _report("json_write_pretty", _median5(trials), j_pretty.byte_length(), 10703.0)
+
+    trials.clear()
+    for _ in range(5):
+        var t0 = perf_counter_ns()
+        for _ in range(iters):
+            var s = to_json[rename="camelCase"](u)
+            sink += s.byte_length()
+        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
+    _report("json_write_camelCase", _median5(trials), j_camel.byte_length(), 2613.0)
+
+    trials.clear()
+    for _ in range(5):
+        var t0 = perf_counter_ns()
+        for _ in range(iters):
+            var r = from_json[User](j_compact)
+            sink += r.id
+        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
+    _report("json_read (owned)", _median5(trials), j_compact.byte_length(), 6471.0)
+
+    trials.clear()
+    var jb = j_compact.as_bytes()
+    for _ in range(5):
+        var t0 = perf_counter_ns()
+        for _ in range(iters):
+            var r = from_json_borrowed[BorrowedUser[jb.origin]](jb)
+            sink += r.id + len(r.first_name.as_bytes())
+        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
+    _report("json_read (borrowed)", _median5(trials), j_compact.byte_length(), 6471.0)
+    return sink
+
+
+@no_inline
+def _bench_toml_yaml(u: User, t_str: String, y_str: String, iters: Int) raises -> Int:
+    var sink: Int = 0
+    var trials = List[Float64]()
+
+    for _ in range(5):
+        var t0 = perf_counter_ns()
+        for _ in range(iters):
+            var s = to_toml(u)
+            sink += s.byte_length()
+        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
+    _report("toml_write", _median5(trials), t_str.byte_length(), 1470.0)
+
+    trials.clear()
+    for _ in range(5):
+        var t0 = perf_counter_ns()
+        for _ in range(iters):
+            var r = from_toml[User](t_str)
+            sink += r.id
+        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
+    _report("toml_read", _median5(trials), t_str.byte_length(), 12692.0)
+
+    trials.clear()
+    for _ in range(5):
+        var t0 = perf_counter_ns()
+        for _ in range(iters):
+            var s = to_yaml(u)
+            sink += s.byte_length()
+        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
+    _report("yaml_write", _median5(trials), y_str.byte_length(), 894.0)
+
+    trials.clear()
+    for _ in range(5):
+        var t0 = perf_counter_ns()
+        for _ in range(iters):
+            var r = from_yaml[User](y_str)
+            sink += r.id
+        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
+    _report("yaml_read", _median5(trials), y_str.byte_length(), 13755.0)
+    return sink
+
+
+@no_inline
+def _bench_csv_ndjson(csv_1000: String, ndjson_1000: String) raises -> Int:
+    var sink: Int = 0
+    var csv_iters = 50
+    var trials = List[Float64]()
+
+    for _ in range(5):
+        var t0 = perf_counter_ns()
+        for _ in range(csv_iters):
+            var rows = from_csv[CsvRow](csv_1000)
+            sink += len(rows)
+        trials.append(Float64(perf_counter_ns() - t0) / Float64(csv_iters))
+    _report("csv_read_1000rows (owned)", _median5(trials), csv_1000.byte_length(), 1261515.0)
+
+    trials.clear()
+    var cb_csv = csv_1000.as_bytes()
+    for _ in range(5):
+        var t0 = perf_counter_ns()
+        for _ in range(csv_iters):
+            var rows = from_csv_borrowed[BorrowedCsvRow[cb_csv.origin]](cb_csv)
+            sink += len(rows)
+        trials.append(Float64(perf_counter_ns() - t0) / Float64(csv_iters))
+    _report("csv_read_1000rows (borrow)", _median5(trials), csv_1000.byte_length(), 1261515.0)
+
+    trials.clear()
+    for _ in range(5):
+        var t0 = perf_counter_ns()
+        for _ in range(csv_iters):
+            var rows = from_ndjson[CsvRow](ndjson_1000)
+            sink += len(rows)
+        trials.append(Float64(perf_counter_ns() - t0) / Float64(csv_iters))
+    _report("ndjson_read_1000rows", _median5(trials), ndjson_1000.byte_length(), 0.0)
+    return sink
+
+
+@no_inline
+def _bench_binary(
+    u: User,
+    mp_map: List[UInt8],
+    mp_arr: List[UInt8],
+    cb_map: List[UInt8],
+    cb_arr: List[UInt8],
+    iters: Int,
+) raises -> Int:
+    var sink: Int = 0
+    var trials = List[Float64]()
+
+    for _ in range(5):
+        var t0 = perf_counter_ns()
+        for _ in range(iters):
+            var raw = to_msgpack(u)
+            sink += len(raw)
+        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
+    _report("msgpack_write (map)", _median5(trials), len(mp_map), 0.0)
+
+    trials.clear()
+    for _ in range(5):
+        var t0 = perf_counter_ns()
+        for _ in range(iters):
+            var r = from_msgpack[User](mp_map)
+            sink += r.id
+        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
+    _report("msgpack_read (map,owned)", _median5(trials), len(mp_map), 0.0)
+
+    trials.clear()
+    for _ in range(5):
+        var t0 = perf_counter_ns()
+        for _ in range(iters):
+            var raw = to_msgpack[as_array=True](u)
+            sink += len(raw)
+        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
+    _report("msgpack_write (as_array)", _median5(trials), len(mp_arr), 0.0)
+
+    trials.clear()
+    for _ in range(5):
+        var t0 = perf_counter_ns()
+        for _ in range(iters):
+            var r = from_msgpack[User, as_array=True](mp_arr)
+            sink += r.id
+        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
+    _report("msgpack_read (arr,owned)", _median5(trials), len(mp_arr), 0.0)
+
+    trials.clear()
+    var mp_span = Span(mp_arr)
+    for _ in range(5):
+        var t0 = perf_counter_ns()
+        for _ in range(iters):
+            var r = from_msgpack_borrowed[
+                BorrowedUser[mp_span.origin], as_array=True
+            ](mp_span)
+            sink += r.id
+        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
+    _report("msgpack_read (arr,borrow)", _median5(trials), len(mp_arr), 0.0)
+
+    trials.clear()
+    for _ in range(5):
+        var t0 = perf_counter_ns()
+        for _ in range(iters):
+            var raw = to_cbor(u)
+            sink += len(raw)
+        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
+    _report("cbor_write (map)", _median5(trials), len(cb_map), 0.0)
+
+    trials.clear()
+    for _ in range(5):
+        var t0 = perf_counter_ns()
+        for _ in range(iters):
+            var r = from_cbor[User](cb_map)
+            sink += r.id
+        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
+    _report("cbor_read (map,owned)", _median5(trials), len(cb_map), 0.0)
+
+    trials.clear()
+    for _ in range(5):
+        var t0 = perf_counter_ns()
+        for _ in range(iters):
+            var raw = to_cbor[as_array=True](u)
+            sink += len(raw)
+        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
+    _report("cbor_write (as_array)", _median5(trials), len(cb_arr), 0.0)
+
+    trials.clear()
+    for _ in range(5):
+        var t0 = perf_counter_ns()
+        for _ in range(iters):
+            var r = from_cbor[User, as_array=True](cb_arr)
+            sink += r.id
+        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
+    _report("cbor_read (arr,owned)", _median5(trials), len(cb_arr), 0.0)
+
+    trials.clear()
+    var cb_span = Span(cb_arr)
+    for _ in range(5):
+        var t0 = perf_counter_ns()
+        for _ in range(iters):
+            var r = from_cbor_borrowed[
+                BorrowedUser[cb_span.origin], as_array=True
+            ](cb_span)
+            sink += r.id
+        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
+    _report("cbor_read (arr,borrow)", _median5(trials), len(cb_arr), 0.0)
+    return sink
+
+
+@no_inline
+def _bench_transforms(u: User) raises -> Int:
+    var sink: Int = 0
+    var xform_iters = 200000
+    var trials = List[Float64]()
+
+    for _ in range(5):
+        var t0 = perf_counter_ns()
+        for _ in range(xform_iters):
+            var s = as_type[UserSummary](u)
+            keep(s.id)
+            sink += s.id
+        trials.append(Float64(perf_counter_ns() - t0) / Float64(xform_iters))
+    _report("transform_as_type", _median5(trials), 0, 4378.0)
+
+    trials.clear()
+    for _ in range(5):
+        var t0 = perf_counter_ns()
+        for _ in range(xform_iters):
+            var u2 = replace[User, "first_name"](u, String("Bob"))
+            keep(u2.id)
+            sink += u2.id
+        trials.append(Float64(perf_counter_ns() - t0) / Float64(xform_iters))
+    _report("transform_replace", _median5(trials), 0, 8637.0)
+    return sink
+
+
 def main() raises:
     var u = _make_user()
     var j_compact = to_json(u)
@@ -223,201 +499,11 @@ def main() raises:
 
     var iters = 20000
     var sink: Int = 0
-
-    # 1. json_write_compact
-    var trials = List[Float64]()
-    for _ in range(5):
-        var t0 = perf_counter_ns()
-        for _ in range(iters):
-            var s = to_json(u)
-            sink += s.byte_length()
-        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
-    _report("json_write_compact", _median5(trials), j_compact.byte_length(), 1993.0)
-
-    # 1b. json_write_into (buffer reuse, zero allocation)
-    trials.clear()
-    var enc = JsonEncoder[False](capacity=512)
-    for _ in range(5):
-        var t0 = perf_counter_ns()
-        for _ in range(iters):
-            enc.w.pos = 0
-            to_json_into(enc, u)
-            sink += enc.w.pos
-        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
-    _report("json_write_into (reuse)", _median5(trials), j_compact.byte_length(), 1993.0)
-
-    # 2. json_write_pretty
-    trials.clear()
-    for _ in range(5):
-        var t0 = perf_counter_ns()
-        for _ in range(iters):
-            var s = to_json[pretty=True](u)
-            sink += s.byte_length()
-        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
-    _report("json_write_pretty", _median5(trials), j_pretty.byte_length(), 10703.0)
-
-    # 3. json_write_camelCase
-    trials.clear()
-    for _ in range(5):
-        var t0 = perf_counter_ns()
-        for _ in range(iters):
-            var s = to_json[rename="camelCase"](u)
-            sink += s.byte_length()
-        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
-    _report("json_write_camelCase", _median5(trials), j_camel.byte_length(), 2613.0)
-
-    # 4. json_read (owned)
-    trials.clear()
-    for _ in range(5):
-        var t0 = perf_counter_ns()
-        for _ in range(iters):
-            var r = from_json[User](j_compact)
-            sink += r.id
-        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
-    _report("json_read (owned)", _median5(trials), j_compact.byte_length(), 6471.0)
-
-    # 4b. json_read_borrowed (zero-copy BorrowedStr[o])
-    trials.clear()
-    var jb = j_compact.as_bytes()
-    for _ in range(5):
-        var t0 = perf_counter_ns()
-        for _ in range(iters):
-            var r = from_json_borrowed[BorrowedUser[jb.origin]](jb)
-            sink += r.id + len(r.first_name.as_bytes())
-        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
-    _report("json_read (borrowed)", _median5(trials), j_compact.byte_length(), 6471.0)
-
-    # 5. toml_write & toml_read
-    trials.clear()
-    for _ in range(5):
-        var t0 = perf_counter_ns()
-        for _ in range(iters):
-            var s = to_toml(u)
-            sink += s.byte_length()
-        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
-    _report("toml_write", _median5(trials), t_str.byte_length(), 1470.0)
-
-    trials.clear()
-    for _ in range(5):
-        var t0 = perf_counter_ns()
-        for _ in range(iters):
-            var r = from_toml[User](t_str)
-            sink += r.id
-        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
-    _report("toml_read", _median5(trials), t_str.byte_length(), 12692.0)
-
-    # 6. yaml_write & yaml_read
-    trials.clear()
-    for _ in range(5):
-        var t0 = perf_counter_ns()
-        for _ in range(iters):
-            var s = to_yaml(u)
-            sink += s.byte_length()
-        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
-    _report("yaml_write", _median5(trials), y_str.byte_length(), 894.0)
-
-    trials.clear()
-    for _ in range(5):
-        var t0 = perf_counter_ns()
-        for _ in range(iters):
-            var r = from_yaml[User](y_str)
-            sink += r.id
-        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
-    _report("yaml_read", _median5(trials), y_str.byte_length(), 13755.0)
-
-    # 7. csv_read_1000rows (owned & borrowed)
-    var csv_iters = 50
-    trials.clear()
-    for _ in range(5):
-        var t0 = perf_counter_ns()
-        for _ in range(csv_iters):
-            var rows = from_csv[CsvRow](csv_1000)
-            sink += len(rows)
-        trials.append(Float64(perf_counter_ns() - t0) / Float64(csv_iters))
-    _report("csv_read_1000rows (owned)", _median5(trials), csv_1000.byte_length(), 1261515.0)
-
-    trials.clear()
-    var cb_csv = csv_1000.as_bytes()
-    for _ in range(5):
-        var t0 = perf_counter_ns()
-        for _ in range(csv_iters):
-            var rows = from_csv_borrowed[BorrowedCsvRow[cb_csv.origin]](cb_csv)
-            sink += len(rows)
-        trials.append(Float64(perf_counter_ns() - t0) / Float64(csv_iters))
-    _report("csv_read_1000rows (borrow)", _median5(trials), csv_1000.byte_length(), 1261515.0)
-
-    # 8. ndjson_1000rows
-    trials.clear()
-    for _ in range(5):
-        var t0 = perf_counter_ns()
-        for _ in range(csv_iters):
-            var rows = from_ndjson[CsvRow](ndjson_1000)
-            sink += len(rows)
-        trials.append(Float64(perf_counter_ns() - t0) / Float64(csv_iters))
-    _report("ndjson_read_1000rows", _median5(trials), ndjson_1000.byte_length(), 0.0)
-
-    # 9. MessagePack & CBOR
-    trials.clear()
-    for _ in range(5):
-        var t0 = perf_counter_ns()
-        for _ in range(iters):
-            var raw = to_msgpack[as_array=True](u)
-            sink += len(raw)
-        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
-    _report("msgpack_write (as_array)", _median5(trials), len(mp_arr), 0.0)
-
-    trials.clear()
-    var mp_span = Span(mp_arr)
-    for _ in range(5):
-        var t0 = perf_counter_ns()
-        for _ in range(iters):
-            var r = from_msgpack_borrowed[
-                BorrowedUser[mp_span.origin], as_array=True
-            ](mp_span)
-            sink += r.id
-        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
-    _report("msgpack_read (arr,borrow)", _median5(trials), len(mp_arr), 0.0)
-
-    trials.clear()
-    for _ in range(5):
-        var t0 = perf_counter_ns()
-        for _ in range(iters):
-            var raw = to_cbor[as_array=True](u)
-            sink += len(raw)
-        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
-    _report("cbor_write (as_array)", _median5(trials), len(cb_arr), 0.0)
-
-    trials.clear()
-    var cb_span = Span(cb_arr)
-    for _ in range(5):
-        var t0 = perf_counter_ns()
-        for _ in range(iters):
-            var r = from_cbor_borrowed[
-                BorrowedUser[cb_span.origin], as_array=True
-            ](cb_span)
-            sink += r.id
-        trials.append(Float64(perf_counter_ns() - t0) / Float64(iters))
-    _report("cbor_read (arr,borrow)", _median5(trials), len(cb_arr), 0.0)
-
-    # 10. Transforms (zero JSON roundtrip!)
-    var xform_iters = 200000
-    trials.clear()
-    for _ in range(5):
-        var t0 = perf_counter_ns()
-        for _ in range(xform_iters):
-            var s = as_type[UserSummary](u)
-            sink += s.id
-        trials.append(Float64(perf_counter_ns() - t0) / Float64(xform_iters))
-    _report("transform_as_type", _median5(trials), 0, 4378.0)
-
-    trials.clear()
-    for _ in range(5):
-        var t0 = perf_counter_ns()
-        for _ in range(xform_iters):
-            var u2 = replace[User, "first_name"](u, String("Bob"))
-            sink += u2.id
-        trials.append(Float64(perf_counter_ns() - t0) / Float64(xform_iters))
-    _report("transform_replace", _median5(trials), 0, 8637.0)
+    sink += _bench_json(u, j_compact, j_pretty, j_camel, iters)
+    sink += _bench_toml_yaml(u, t_str, y_str, iters)
+    sink += _bench_csv_ndjson(csv_1000, ndjson_1000)
+    sink += _bench_binary(u, mp_map, mp_arr, cb_map, cb_arr, iters)
+    sink += _bench_transforms(u)
 
     if sink == -1:
         print("never")
