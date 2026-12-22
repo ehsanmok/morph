@@ -542,37 +542,14 @@ struct ByteWriter(Movable):
         var need_quote = False
         var first = data[0]
         var last = data[n - 1]
-        if (
-            first == 0x20
-            or last == 0x20
-            or first == 0x09
-            or last == 0x09
-            or first == 0x2D  # -
-            or first == 0x3F  # ?
-            or first == 0x3A  # :
-            or first == 0x2C  # ,
-            or first == 0x5B  # [
-            or first == 0x5D  # ]
-            or first == 0x7B  # {
-            or first == 0x7D  # }
-            or first == 0x23  # #
-            or first == 0x26  # &
-            or first == 0x2A  # *
-            or first == 0x21  # !
-            or first == 0x7C  # |
-            or first == 0x3E  # >
-            or first == 0x27  # '
-            or first == 0x22  # "
-            or first == 0x25  # %
-            or first == 0x40  # @
-            or first == 0x60  # `
-            or first == 0x7E  # ~
-            or first == 0x2B  # +
-            or first == 0x2E  # .
-            or (first >= 0x30 and first <= 0x39)  # starts with digit
-        ):
+        var first_safe = (
+            (first >= 0x41 and first <= 0x5A)
+            or (first >= 0x61 and first <= 0x7A)
+            or first == 0x5F
+        )
+        if not first_safe or last == 0x20 or last == 0x09:
             need_quote = True
-        if not need_quote:
+        elif n >= 2 and n <= 5:
             var s = StringSpan(unsafe_from_utf8=data)
             if (
                 s == "true"

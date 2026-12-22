@@ -188,13 +188,17 @@ struct CborDecoder[o: ImmOrigin](Decoder, Movable):
 
     var r: ByteReader[Self.o]
     # Negative sentinel (-1) denotes indefinite-length container terminated by 0xFF
-    var seq_rem: List[Int]
-    var map_rem: List[Int]
+    var seq_rem: Array[Int, 64]
+    var seq_depth: Int
+    var map_rem: Array[Int, 64]
+    var map_depth: Int
 
     def __init__(out self, data: Span[UInt8, Self.o]):
         self.r = ByteReader(data)
-        self.seq_rem = List[Int]()
-        self.map_rem = List[Int]()
+        self.seq_rem = Array[Int, 64](fill=0)
+        self.seq_depth = 0
+        self.map_rem = Array[Int, 64](fill=0)
+        self.map_depth = 0
 
     def _read_arg(mut self, ai: UInt8) raises -> UInt64:
         if ai <= 23:
@@ -341,6 +345,7 @@ struct CborDecoder[o: ImmOrigin](Decoder, Movable):
             out.append(span[i])
         return out^
 
+    @always_inline
     def decode_seq_begin(mut self) raises -> Int:
         self._skip_tags()
         var b = self.r.read_u8()
@@ -352,27 +357,31 @@ struct CborDecoder[o: ImmOrigin](Decoder, Movable):
                 + String(Int(major))
             )
         if ai == 31:
-            self.seq_rem.append(-1)
+            self.seq_rem[self.seq_depth] = -1
+            self.seq_depth += 1
             return -1
         var count = Int(self._read_arg(ai))
-        self.seq_rem.append(count)
+        self.seq_rem[self.seq_depth] = count
+        self.seq_depth += 1
         return count
 
+    @always_inline
     def decode_seq_next(mut self, first: Bool) raises -> Bool:
-        var top = len(self.seq_rem) - 1
+        var top = self.seq_depth - 1
         var rem = self.seq_rem[top]
         if rem < 0:
             if self.r.pos < len(self.r.data) and self.r.peek() == 0xFF:
                 self.r.pos += 1
-                _ = self.seq_rem.pop()
+                self.seq_depth = top
                 return False
             return True
         if rem == 0:
-            _ = self.seq_rem.pop()
+            self.seq_depth = top
             return False
         self.seq_rem[top] = rem - 1
         return True
 
+    @always_inline
     def decode_map_begin(mut self) raises -> Int:
         self._skip_tags()
         var b = self.r.read_u8()
@@ -384,23 +393,26 @@ struct CborDecoder[o: ImmOrigin](Decoder, Movable):
                 + String(Int(major))
             )
         if ai == 31:
-            self.map_rem.append(-1)
+            self.map_rem[self.map_depth] = -1
+            self.map_depth += 1
             return -1
         var count = Int(self._read_arg(ai))
-        self.map_rem.append(count)
+        self.map_rem[self.map_depth] = count
+        self.map_depth += 1
         return count
 
+    @always_inline
     def decode_map_next(mut self, first: Bool) raises -> Bool:
-        var top = len(self.map_rem) - 1
+        var top = self.map_depth - 1
         var rem = self.map_rem[top]
         if rem < 0:
             if self.r.pos < len(self.r.data) and self.r.peek() == 0xFF:
                 self.r.pos += 1
-                _ = self.map_rem.pop()
+                self.map_depth = top
                 return False
             return True
         if rem == 0:
-            _ = self.map_rem.pop()
+            self.map_depth = top
             return False
         self.map_rem[top] = rem - 1
         return True

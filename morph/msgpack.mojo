@@ -208,13 +208,17 @@ struct MsgPackDecoder[o: ImmOrigin](Decoder, Movable):
     """Streaming MessagePack decoder with zero-copy ``BorrowedStr[o]`` support."""
 
     var r: ByteReader[Self.o]
-    var seq_rem: List[Int]
-    var map_rem: List[Int]
+    var seq_rem: Array[Int, 64]
+    var seq_depth: Int
+    var map_rem: Array[Int, 64]
+    var map_depth: Int
 
     def __init__(out self, data: Span[UInt8, Self.o]):
         self.r = ByteReader(data)
-        self.seq_rem = List[Int]()
-        self.map_rem = List[Int]()
+        self.seq_rem = Array[Int, 64](fill=0)
+        self.seq_depth = 0
+        self.map_rem = Array[Int, 64](fill=0)
+        self.map_depth = 0
 
     @always_inline
     def decode_try_null(mut self) raises -> Bool:
@@ -354,6 +358,7 @@ struct MsgPackDecoder[o: ImmOrigin](Decoder, Movable):
             out.append(span[i])
         return out^
 
+    @always_inline
     def decode_seq_begin(mut self) raises -> Int:
         var tag = self.r.read_u8()
         var count: Int
@@ -367,17 +372,21 @@ struct MsgPackDecoder[o: ImmOrigin](Decoder, Movable):
             raise Error(
                 "morph.msgpack: expected array, got tag " + String(Int(tag))
             )
-        self.seq_rem.append(count)
+        self.seq_rem[self.seq_depth] = count
+        self.seq_depth += 1
         return count
 
+    @always_inline
     def decode_seq_next(mut self, first: Bool) raises -> Bool:
-        var top = len(self.seq_rem) - 1
-        if self.seq_rem[top] == 0:
-            _ = self.seq_rem.pop()
+        var top = self.seq_depth - 1
+        var rem = self.seq_rem[top]
+        if rem == 0:
+            self.seq_depth = top
             return False
-        self.seq_rem[top] -= 1
+        self.seq_rem[top] = rem - 1
         return True
 
+    @always_inline
     def decode_map_begin(mut self) raises -> Int:
         var tag = self.r.read_u8()
         var count: Int
@@ -391,15 +400,18 @@ struct MsgPackDecoder[o: ImmOrigin](Decoder, Movable):
             raise Error(
                 "morph.msgpack: expected map, got tag " + String(Int(tag))
             )
-        self.map_rem.append(count)
+        self.map_rem[self.map_depth] = count
+        self.map_depth += 1
         return count
 
+    @always_inline
     def decode_map_next(mut self, first: Bool) raises -> Bool:
-        var top = len(self.map_rem) - 1
-        if self.map_rem[top] == 0:
-            _ = self.map_rem.pop()
+        var top = self.map_depth - 1
+        var rem = self.map_rem[top]
+        if rem == 0:
+            self.map_depth = top
             return False
-        self.map_rem[top] -= 1
+        self.map_rem[top] = rem - 1
         return True
 
     def decode_map_key(mut self) raises -> String:
