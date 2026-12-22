@@ -845,6 +845,7 @@ def decode_value[
     default_if_missing: Bool = False,
     strict: Bool = False,
     no_optionals: Bool = False,
+    as_array: Bool = False,
 ](mut dec: D) raises -> T:
     """Decode a value of type `T` directly from any `Decoder` without requiring `Defaultable`."""
     var slot = MaybeUninit[T]()
@@ -857,6 +858,7 @@ def decode_value[
             default_if_missing=default_if_missing,
             strict=strict,
             no_optionals=no_optionals,
+            as_array=as_array,
         ](dec, Pointer(to=slot.unsafe_assume_init()))
     except e:
         slot^.unsafe_forget()
@@ -874,6 +876,7 @@ def decode_value_into[
     default_if_missing: Bool = False,
     strict: Bool = False,
     no_optionals: Bool = False,
+    as_array: Bool = False,
 ](mut dec: D, ptr: Pointer[T, po]) raises:
     """Decode one value of type `T` into uninitialized memory at `ptr`."""
     comptime if T == String:
@@ -948,6 +951,7 @@ def decode_value_into[
             default_if_missing,
             strict,
             no_optionals,
+            as_array,
         ](dec, ptr)
     else:
         comptime assert False, (
@@ -964,6 +968,7 @@ def _decode_struct_into[
     default_if_missing: Bool,
     strict: Bool,
     no_optionals: Bool,
+    as_array: Bool = False,
 ](mut dec: D, ptr: Pointer[T, po]) raises:
     comptime count = reflect[T].field_count()
     comptime names = reflect[T].field_names()
@@ -980,6 +985,61 @@ def _decode_struct_into[
     var mask = FieldMask[count]()
 
     try:
+        comptime if as_array:
+            _ = dec.decode_seq_begin()
+            var first = True
+            comptime for idx in range(count):
+                comptime fname = names[idx]
+                comptime ftype = types[idx]
+                comptime if skip_private and is_private_name[fname]():
+                    comptime if not use_defaults:
+                        comptime if conforms_to(ftype, Defaultable):
+                            comptime DF = downcast[
+                                ftype, Defaultable & MorphBase
+                            ]
+                            ref field = reflect[T].field_ref[idx](target)
+                            Pointer(to=field).unsafe_bitcast[DF]().unsafe_write(
+                                DF()
+                            )
+                            mask.set(idx)
+                        else:
+                            raise Error(
+                                "cannot skip non-Defaultable private field '"
+                                + String(fname)
+                                + "'"
+                            )
+                else:
+                    if not dec.decode_seq_next(first):
+                        raise Error(
+                            "array-encoded struct missing positional field '"
+                            + String(fname)
+                            + "'"
+                        )
+                    first = False
+                    ref field = reflect[T].field_ref[idx](target)
+                    var fptr = Pointer(to=field)
+                    comptime if use_defaults:
+                        fptr.unsafe_bitcast[
+                            downcast[ftype, MorphBase]
+                        ]().unsafe_deinit_pointee()
+                    decode_value_into[
+                        ftype,
+                        D,
+                        rename=rename,
+                        skip_private=skip_private,
+                        default_if_missing=default_if_missing,
+                        strict=strict,
+                        no_optionals=no_optionals,
+                        as_array=as_array,
+                    ](dec, fptr)
+                    mask.set(idx)
+            while dec.decode_seq_next(first):
+                first = False
+                if strict:
+                    raise Error("extra element in array-encoded struct")
+                dec.decode_skip()
+            return
+
         _ = dec.decode_map_begin()
         var first = True
         while dec.decode_map_next(first):
