@@ -178,9 +178,29 @@ __extension Optional(MorphSchema):
         skip_private: Bool,
         strict: Bool,
     ](mut w: ByteWriter):
-        w.write_comptime_bytes['{"anyOf":[']()
-        _write_type_schema[Self.T, rename, skip_private, strict](w)
-        w.write_comptime_bytes[',{"type":"null"}]}']()
+        comptime if Self.T == String or Self.T == StaticString:
+            w.write_comptime_bytes['{"type":["string","null"]}']()
+        elif Self.T == Bool:
+            w.write_comptime_bytes['{"type":["boolean","null"]}']()
+        elif (
+            Self.T == Int
+            or Self.T == Int64
+            or Self.T == Int32
+            or Self.T == Int16
+            or Self.T == Int8
+            or Self.T == UInt
+            or Self.T == UInt64
+            or Self.T == UInt32
+            or Self.T == UInt16
+            or Self.T == UInt8
+        ):
+            w.write_comptime_bytes['{"type":["integer","null"]}']()
+        elif Self.T == Float64 or Self.T == Float32 or Self.T == Float16:
+            w.write_comptime_bytes['{"type":["number","null"]}']()
+        else:
+            w.write_comptime_bytes['{"anyOf":[']()
+            _write_type_schema[Self.T, rename, skip_private, strict](w)
+            w.write_comptime_bytes[',{"type":"null"}]}']()
 
 
 __extension Dict(MorphSchema):

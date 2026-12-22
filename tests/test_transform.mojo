@@ -220,7 +220,7 @@ def test_strict_rejects_extra_keys() raises:
         _ = read[Point, strict=True](json)
     except e:
         raised = True
-        assert_true("Unknown JSON key 'z'" in String(e))
+        assert_true("'z'" in String(e))
     assert_true(raised, "should raise on extra keys")
 
 

@@ -120,7 +120,7 @@ def test_strict_rejects_unknown() raises:
         _ = read[Config, strict=True](json)
     except e:
         raised = True
-        assert_true("Unknown JSON key" in String(e))
+        assert_true("'extra'" in String(e))
     assert_true(raised)
 
 

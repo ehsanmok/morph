@@ -1,225 +1,198 @@
-"""Reflection-powered serialization, deserialization, and validation for Mojo.
+"""Zero-dependency, reflection-powered serialization, configuration, and validation for Mojo 1.3.0.
 
-Inspired by reflect-cpp, morph uses compile-time reflection to automatically
-map Mojo structs to and from serialization formats with zero boilerplate.
-No manual `to_json()` or `from_json()` methods needed.
+``morph`` automatically maps any Mojo struct to and from **9 wire and config formats**
+using compile-time reflection, SIMD scanning, SWAR key matching, Schubfach shortest
+float formatting, and ``MaybeUninit[T]`` in-place decoding — with zero boilerplate
+and zero third-party dependencies.
 
 ## Quick Start
 
 ```mojo
-from morph.json import write, read
+from morph import to_json, from_json, to_toml, to_msgpack, from_msgpack
 
 @fieldwise_init
-struct Person(Defaultable, Movable):
+struct Person(Copyable, Movable):
     var name: String
-    var age: Int
+    var age: UInt16
     var active: Bool
-
-    def __init__(out self):
-        self.name = ""
-        self.age = 0
-        self.active = False
 
 def main() raises:
     var p = Person(name="Alice", age=30, active=True)
-    print(write(p))         # {"name":"Alice","age":30,"active":true}
-
-    var q = read[Person]('{"name":"Bob","age":25,"active":false}')
-    print(q.name)            # Bob
+    var j = to_json(p)                          # {"name":"Alice","age":30,"active":true}
+    var q = from_json[Person](j)                # No Defaultable required!
+    var raw = to_msgpack[as_array=True](q)      # Compact binary MessagePack
+    var r = from_msgpack[Person, as_array=True](Span(raw))
 ```
 
-## Supported Types
+## Supported Formats (9)
 
-| Type                | JSON | CSV | CLI       | TOML           | YAML           |
-|---------------------|------|-----|-----------|----------------|----------------|
-| Int, Int64          | yes  | yes | yes       | yes            | yes            |
-| Bool                | yes  | yes | yes (flag)| yes            | yes            |
-| Float64, Float32    | yes  | yes | yes       | yes            | yes            |
-| String              | yes  | yes | yes       | yes            | yes            |
-| Optional[T]         | yes  | no  | yes       | yes (omit)     | yes (null)     |
-| List[T]             | yes  | no  | yes (csv) | yes (arrays)   | yes (sequences)|
-| Nested structs      | yes  | no  | yes (dot) | yes (tables)   | yes (indented) |
-| Custom traits       | yes  | no  | no        | no             | no             |
+- **JSON** (`morph.json`): Direct streaming compact/pretty/flat encoder, SIMD/SWAR decoder, zero-copy `BorrowedStr[o]`, lean `Value` DOM.
+- **NDJSON / JSONL** (`morph.ndjson`): Line-delimited JSON streaming with SIMD newline scanning.
+- **TOML 1.0** (`morph.toml`): Direct serializer (`[table]`, `[[array.of.tables]]`) and single-pass arena decoder.
+- **YAML 1.2** (`morph.yaml`): Block & flow mappings/sequences, literal/folded scalars, safe string quoting.
+- **CSV / TSV** (`morph.csv`): Single-pass SIMD scanner, precomputed header map, custom delimiters, nested struct flattening.
+- **CLI** (`morph.cli`): Direct reflection `--flag=val`, `-vf`, `--no-flag`, arbitrary-depth `--nested.field`, and `usage[T]()`.
+- **ENV / `.env`** (`morph.env`): Pure-Mojo `.env` parser + OS env lookup (`APP_SERVER__PORT`) + `to_dotenv`.
+- **MessagePack** (`morph.msgpack`): Full binary spec with `as_array=True` and zero-copy `BorrowedStr[o]`.
+- **CBOR** (`morph.cbor`): Full RFC 8949 (major types 0..7, float16/32/64, definite & indefinite containers).
 
-Where T is one of Int, String, Float64, Bool.
-
-## Features
-
-### Core Serde
-
-Zero-boilerplate struct mapping via compile-time reflection. Round-trip safe:
-`read(write(x))` preserves data. Rich errors for type mismatch, missing fields,
-and invalid input.
-
-### Serde Options
-
-```mojo
-var json = write[pretty=True](value)           # formatted output
-var json = write[rename="camelCase"](value)     # field renaming
-var json = write[skip_private=True](value)      # skip underscore fields
-var json = write[add_type=True](value)          # type discriminator
-var json = write[as_array=True](value)          # array serialization
-var obj = read[T, default_if_missing=True](s)   # default missing fields
-var obj = read[T, strict=True](s)               # reject unknown keys
-```
-
-Renaming strategies: camelCase, PascalCase, SCREAMING_SNAKE, none (default).
-
-### Struct Introspection
-
-```mojo
-from morph import fields, field_names, as_type, replace, replace_int
-
-var info = fields[Person]()           # List[FieldInfo] with name/type
-var names = field_names[Person]()     # List[String]
-var employee = as_type[Employee](person)  # copy matching fields
-var updated = replace[Person, "name"](person, "Bob")
-```
-
-### Validation
-
-Runtime validators return Optional[ValidationError]:
-
-```mojo
-from morph import check_min, check_range, check_non_empty,
-    check_one_of, raise_if_errors
-
-var errors = List[ValidationError]()
-var e1 = check_min(config.age, 0, "age")
-if e1: errors.append(e1.value().copy())
-raise_if_errors(errors)
-```
-
-### JSON Schema Generation
-
-```mojo
-from morph import json_schema, json_schema_described
-
-var schema = json_schema[Config]()
-var schema_titled = json_schema[Config, title="AppConfig"]()
-```
-
-Generates Draft 2020-12 compatible schema with type, properties, required.
-
-### Flatten (Nested Struct Embedding)
-
-```mojo
-from morph.json import write_flat, read_flat
-
-var json = write_flat(person)     # nested fields at parent level
-var p = read_flat[Person](json)
-```
-
-### CLI Parsing
-
-Parse command-line arguments directly into a struct:
-
-```mojo
-from morph import parse_args, parse_args_nested, usage
-
-var config = parse_args[Config](args)
-var nested = parse_args_nested[AppConfig](args)  # --server.host 0.0.0.0
-print(usage[Config]())
-```
-
-Underscore fields become hyphenated flags (max_retries -> --max-retries).
-Bool fields are flags (no value needed). Short flags use the first letter.
-Optional fields are non-required. List fields accept comma-separated values.
-
-### CSV Serde
-
-```mojo
-from morph import to_csv, from_csv
-
-var csv = to_csv(record)                     # header + data row
-var rows = from_csv[Record](csv_string)      # parse CSV to List[Record]
-```
-
-### TOML Serde
-
-```mojo
-from morph.toml import to_toml, from_toml
-
-var toml = to_toml(config)
-var cfg = from_toml[Config](toml_str)
-```
-
-Scalars, Optional, List, and nested structs (as TOML tables).
-
-### YAML Serde
-
-```mojo
-from morph.yaml import to_yaml, from_yaml
-
-var yaml = to_yaml(person)
-var p = from_yaml[Person](yaml_str)
-```
-
-Indentation-based YAML subset. Block sequences for lists, indented mappings
-for nested structs. Handles yes/no/on/off as bool, ~ as null.
-
-### Format Backend Trait
-
-Extensible format system for additional formats:
-
-```mojo
-from morph.format import FormatBackend
-
-struct MyFormat(FormatBackend):
-    def serialize[T: AnyType](self, value: T) raises -> String: ...
-    def deserialize[T: Morphable](self, data: String) raises -> T: ...
-    def file_extension(self) -> String: ...
-```
-
-## Modules
-
-| Module             | Description                                          |
-|--------------------|------------------------------------------------------|
-| morph.json         | JSON serialization/deserialization (self-contained)  |
-| morph.toml         | TOML serialization/deserialization (pure Mojo)       |
-| morph.yaml         | YAML serialization/deserialization (pure Mojo)       |
-| morph.reflect      | Core reflection utilities (type matchers, fields)    |
-| morph.serde        | Serializable/Deserializable traits for custom serde  |
-| morph.rename       | Field renaming strategies (snake_case, camelCase)    |
-| morph.transform    | Struct introspection and composition (fields, as_type)|
-| morph.validate     | Runtime validation functions (min, max, one_of)      |
-| morph.schema       | JSON Schema generation (Draft 2020-12)               |
-| morph.cli          | CLI argument parsing from struct definitions         |
-| morph.csv          | CSV serialization/deserialization                    |
-| morph.format       | FormatBackend trait for pluggable formats             |
+Plus layered `ConfigLoader[T]` (`morph.config`), Draft 2020-12 JSON Schema (`morph.schema`),
+recursive `Validatable` / `Validator` (`morph.validate`), and zero-roundtrip compile-time
+transforms (`morph.transform`).
 """
 
 from .reflect import (
+    MorphBase,
     Morphable,
+    CopyMorphable,
+    MorphOptional,
     is_int_type,
     is_int64_type,
+    is_signed_int_type,
+    is_unsigned_int_type,
+    is_any_int_type,
     is_bool_type,
     is_string_type,
     is_float64_type,
     is_float32_type,
+    is_float_type,
     is_scalar_type,
     is_optional_type,
     is_list_type,
+    is_dict_type,
+    is_set_type,
     is_container_type,
+    is_struct_type,
 )
-from .serde import Serializable, Deserializable
+from .serde import (
+    BorrowedStr,
+    RawJson,
+    Encoder,
+    Decoder,
+    MorphSerialize,
+    MorphDeserialize,
+    Serializable,
+    Deserializable,
+    encode_value,
+    decode_value,
+)
 from .rename import (
+    comptime_rename,
     snake_to_camel,
     camel_to_snake,
     snake_to_pascal,
     snake_to_screaming,
+    snake_to_kebab,
+    snake_to_screaming_kebab,
     apply_rename,
 )
-from .transform import (
-    FieldInfo,
-    fields,
-    field_names,
-    as_type,
-    replace,
-    replace_int,
+from .format import (
+    FormatBackend,
+    detect_format,
+    read_file_bytes,
+    write_file_bytes,
+    read_file_text,
+    write_file_text,
 )
+from .json import (
+    to_json,
+    to_json_bytes,
+    to_json_into,
+    to_json_file,
+    from_json,
+    from_json_bytes,
+    from_json_borrowed,
+    from_json_file,
+    try_from_json,
+    write,
+    read,
+    write_flat,
+    read_flat,
+    Value,
+)
+from .ndjson import (
+    to_ndjson,
+    to_ndjson_bytes,
+    to_ndjson_file,
+    from_ndjson,
+    from_ndjson_bytes,
+    from_ndjson_borrowed,
+    from_ndjson_file,
+)
+from .toml import (
+    to_toml,
+    to_toml_bytes,
+    to_toml_file,
+    from_toml,
+    from_toml_bytes,
+    from_toml_borrowed,
+    try_from_toml,
+    from_toml_file,
+)
+from .yaml import (
+    to_yaml,
+    to_yaml_bytes,
+    to_yaml_file,
+    from_yaml,
+    from_yaml_bytes,
+    from_yaml_borrowed,
+    try_from_yaml,
+    from_yaml_file,
+)
+from .csv import (
+    csv_header,
+    to_csv_row,
+    to_csv,
+    to_csv_multi,
+    to_csv_bytes,
+    to_csv_file,
+    from_csv_row,
+    from_csv,
+    from_csv_bytes,
+    from_csv_borrowed,
+    from_csv_file,
+)
+from .cli import (
+    parse_args,
+    parse_args_positional,
+    parse_args_nested,
+    apply_args,
+    usage,
+)
+from .env import (
+    parse_dotenv,
+    parse_dotenv_file,
+    apply_env,
+    apply_env_dict,
+    from_env,
+    from_env_dict,
+    from_dotenv,
+    from_dotenv_file,
+    to_dotenv,
+    to_dotenv_file,
+)
+from .config import ConfigLoader
+from .msgpack import (
+    to_msgpack,
+    to_msgpack_file,
+    from_msgpack,
+    from_msgpack_borrowed,
+    from_msgpack_file,
+)
+from .cbor import (
+    to_cbor,
+    to_cbor_file,
+    from_cbor,
+    from_cbor_borrowed,
+    from_cbor_file,
+)
+from .schema import json_schema, json_schema_described, MorphSchema
 from .validate import (
     ValidationError,
+    Validator,
+    Validatable,
+    validate,
+    validate_or_raise,
     check_min,
     check_max,
     check_range,
@@ -235,10 +208,102 @@ from .validate import (
     check_equal,
     check_not_equal,
     check_one_of,
+    check_email,
+    check_url,
+    check_starts_with,
+    check_ends_with,
+    check_contains,
+    check_ascii,
     raise_if_errors,
 )
-from .schema import json_schema, json_schema_described
-from .cli import parse_args, parse_args_positional, parse_args_nested, usage
-from .csv import csv_header, to_csv_row, to_csv, from_csv_row, from_csv
-from .toml import to_toml, from_toml
-from .yaml import to_yaml, from_yaml
+from .transform import (
+    FieldInfo,
+    FieldDiff,
+    field_count,
+    fields,
+    field_names,
+    as_type,
+    replace,
+    replace_int,
+    merge,
+    diff,
+    struct_equal,
+    clone,
+)
+
+
+# ===========================================================================
+# Format Auto-Detecting File Helpers
+# ===========================================================================
+
+
+def load_file[
+    T: MorphBase,
+    rename: StaticString = "none",
+    skip_private: Bool = False,
+    default_if_missing: Bool = False,
+    strict: Bool = False,
+](path: String) raises -> T:
+    """Load struct ``T`` from disk, auto-detecting format by file extension.
+
+    Supports ``.json``, ``.toml``, ``.yaml``/``.yml``, ``.msgpack``/``.mpk``,
+    and ``.cbor``.
+    """
+    var fmt = detect_format(path)
+    if fmt == "json":
+        return from_json_file[T, rename, skip_private, default_if_missing, strict](
+            path
+        )
+    if fmt == "toml":
+        return from_toml_file[T, rename, skip_private, default_if_missing, strict](
+            path
+        )
+    if fmt == "yaml":
+        return from_yaml_file[T, rename, skip_private, default_if_missing, strict](
+            path
+        )
+    if fmt == "msgpack":
+        return from_msgpack_file[
+            T, rename, skip_private, default_if_missing, strict
+        ](path)
+    if fmt == "cbor":
+        return from_cbor_file[T, rename, skip_private, default_if_missing, strict](
+            path
+        )
+    raise Error(
+        "morph.load_file: unsupported extension for '" + path + "' (detected '" + fmt + "')"
+    )
+
+
+def save_file[
+    T: AnyType,
+    rename: StaticString = "none",
+    skip_private: Bool = False,
+](value: T, path: String) raises:
+    """Serialize ``value`` to disk, auto-detecting format by file extension.
+
+    Supports ``.json``, ``.toml``, ``.yaml``/``.yml``, ``.msgpack``/``.mpk``,
+    ``.cbor``, and ``.env``.
+    """
+    var fmt = detect_format(path)
+    if fmt == "json":
+        to_json_file[T, rename=rename, skip_private=skip_private](value, path)
+        return
+    if fmt == "toml":
+        to_toml_file[T, rename=rename, skip_private=skip_private](value, path)
+        return
+    if fmt == "yaml":
+        to_yaml_file[T, rename=rename, skip_private=skip_private](value, path)
+        return
+    if fmt == "msgpack":
+        to_msgpack_file[T, rename=rename, skip_private=skip_private](value, path)
+        return
+    if fmt == "cbor":
+        to_cbor_file[T, rename=rename, skip_private=skip_private](value, path)
+        return
+    if fmt == "env":
+        to_dotenv_file[T](value, path)
+        return
+    raise Error(
+        "morph.save_file: unsupported extension for '" + path + "' (detected '" + fmt + "')"
+    )

@@ -795,7 +795,7 @@ def _encode_struct[
         var first = True
         comptime if add_type:
             comptime tkey: StaticString = "type"
-            comptime tname = reflect[T].name()
+            comptime tname = reflect[T].base_name()
             enc.encode_map_key(tkey.as_bytes(), first)
             first = False
             enc.encode_str(tname.as_bytes())

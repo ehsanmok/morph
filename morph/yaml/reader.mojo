@@ -337,32 +337,47 @@ struct _YamlParser[o: ImmOrigin](Movable):
             node.uint_val = acc
             return self._new_node(node^)
 
-        var has_dot_or_exp = False
+        var has_dot = False
+        var has_exp = False
+        var exp_digits = 0
+        var overflow = False
         var p = idx
         var mag: UInt64 = 0
         var digits = 0
         while p < e:
             var b = self.data[p]
             if b >= 0x30 and b <= 0x39:
-                if not has_dot_or_exp:
+                if has_exp:
+                    exp_digits += 1
+                if not has_dot and not has_exp and not overflow:
                     var d = UInt64(b - 0x30)
                     if digits >= 19 and mag > (UInt64.max - d) // 10:
-                        has_dot_or_exp = True
+                        overflow = True
                     else:
                         mag = mag * 10 + d
                         digits += 1
+                else:
+                    digits += 1
                 p += 1
-            elif b == 0x2E or b == 0x65 or b == 0x45:
-                has_dot_or_exp = True
+            elif b == 0x2E:
+                if has_dot or has_exp:
+                    return -1
+                has_dot = True
                 p += 1
-                if (b == 0x65 or b == 0x45) and p < e and (
-                    self.data[p] == 0x2D or self.data[p] == 0x2B
-                ):
+            elif b == 0x65 or b == 0x45:
+                if has_exp or digits == 0:
+                    return -1
+                has_exp = True
+                p += 1
+                if p < e and (self.data[p] == 0x2D or self.data[p] == 0x2B):
                     p += 1
             else:
                 return -1
 
-        if has_dot_or_exp:
+        if digits == 0 or (has_exp and exp_digits == 0):
+            return -1
+
+        if has_dot or has_exp or overflow:
             var node = _YamlNode(_YK_FLOAT)
             node.float_val = _strtod_span(self.data, s, e)
             return self._new_node(node^)

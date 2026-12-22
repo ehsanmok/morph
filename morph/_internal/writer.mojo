@@ -54,8 +54,9 @@ comptime _POW10_THRESHOLDS = _make_pow10_thresholds()
 
 def _make_pow10_thresholds(out t: Array[UInt64, 21]):
     t = Array[UInt64, 21](uninitialized=True)
-    var p: UInt64 = 1
-    for i in range(20):
+    t[0] = 0
+    var p: UInt64 = 10
+    for i in range(1, 20):
         t[i] = p
         p *= 10
     t[20] = UInt64.max

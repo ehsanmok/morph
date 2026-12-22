@@ -53,9 +53,13 @@ def test_apply_rename() raises:
 
 
 def test_apply_rename_unknown_strategy() raises:
+    assert_equal(apply_rename("first_name", "kebab-case"), "first-name")
+    assert_equal(
+        apply_rename("first_name", "SCREAMING-KEBAB-CASE"), "FIRST-NAME"
+    )
     var raised = False
     try:
-        _ = apply_rename("name", "kebab-case")
+        _ = apply_rename("name", "unknownStrategy")
     except:
         raised = True
     assert_equal(raised, True)

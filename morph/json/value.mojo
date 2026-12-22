@@ -102,11 +102,23 @@ struct Value(Copyable, Defaultable, Equatable, Movable, Writable):
             raise Error("Value is not a bool")
         return self._raw == "true"
 
+    def bool_value(self) raises -> Bool:
+        return self.as_bool()
+
     def as_int(self) raises -> Int:
         if self._kind != VALUE_INT:
             raise Error("Value is not an int")
         var r = ByteReader(self._raw.as_bytes())
         return Int(r.read_json_int[DType.int64]())
+
+    def int_value(self) raises -> Int:
+        return self.as_int()
+
+    def float_value(self) raises -> Float64:
+        return self.as_float()
+
+    def string_value(self) raises -> String:
+        return self.as_string()
 
     def as_int64(self) raises -> Int64:
         if self._kind != VALUE_INT:
