@@ -3,12 +3,12 @@ authors = ["ehsanmok <ehsanmok@users.noreply.github.com>"]
 channels = ["https://conda.modular.com/max", "https://prefix.dev/mojo-forge", "conda-forge"]
 name = "morph"
 platforms = ["linux-64", "osx-arm64"]
-version = "0.2.3"
+version = "1.0.0"
 preview = ["pixi-build"]
 
 [package]
 name = "morph"
-version = "0.2.3"
+version = "1.0.0"
 publish = true
 
 [package.build]
