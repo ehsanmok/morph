@@ -1,519 +1,734 @@
-"""CLI argument parsing from struct definitions via reflection.
+"""Direct reflection-driven CLI argument parser for Mojo structs.
 
-Generates ``--flag`` style arguments from struct fields and parses
-command-line argument lists into struct instances.
+Parses command-line flags directly into struct fields at compile-time
+reflection speed with zero intermediate JSON roundtrip.
+
+Supported syntax:
+- Long flags in kebab-case or snake_case: ``--my-flag val``, ``--my-flag=val``
+- Short single-letter flags: ``-v``, ``-p 8080``, ``-p=8080``
+- Combined short boolean flags: ``-vf`` (equivalent to ``-v -f``)
+- Boolean negation: ``--no-verbose`` sets ``verbose = False``
+- Arbitrary-depth nested struct flags: ``--server.port 9090``, ``--db.pool.max-size=16``
+- Repeated or comma-separated list flags: ``--tags a,b`` or ``--tags a --tags b``
+- Positional arguments + ``--`` end-of-flags separator
+- Auto-formatted ``usage[T]()`` help output
+- ``apply_args[T](mut target, args)`` for layering CLI flags over config files
 
 Usage::
 
-    from morph.cli import parse_args
+    from morph.cli import parse_args, usage
 
     @fieldwise_init
     struct Options(Defaultable, Movable):
         var host: String
-        var port: Int
+        var port: UInt16
         var verbose: Bool
         def __init__(out self):
             self.host = "localhost"
             self.port = 8080
             self.verbose = False
 
-    var args = List[String]()
-    args.append("--host")
-    args.append("0.0.0.0")
-    var opts = parse_args[Options](args)
+    var opts = parse_args[Options](["--host=0.0.0.0", "-p", "9090", "-v"])
 """
 
-from std.collections import List, Dict
-from morph.json.value import Value
+from std.collections import List, Optional
+from std.memory import MaybeUninit
+from std.builtin.rebind import downcast, rebind
+
+from morph._internal.reader import ByteReader
+from morph._internal.writer import ByteWriter
 from morph.reflect import (
     Morphable,
-    _Base,
-    INT_NAME,
-    INT64_NAME,
-    BOOL_NAME,
-    STRING_NAME,
-    FLOAT64_NAME,
-    FLOAT32_NAME,
-    OPT_INT_NAME,
-    OPT_STRING_NAME,
-    OPT_FLOAT64_NAME,
-    OPT_BOOL_NAME,
-    LIST_INT_NAME,
-    LIST_STRING_NAME,
-    LIST_FLOAT64_NAME,
-    LIST_BOOL_NAME,
+    MorphBase,
+    is_private_name,
+    is_struct_type,
+    is_bool_type,
+    is_list_type,
 )
+from morph.rename import comptime_rename
+from morph.serde import MorphSerialize, Serializable, _MorphEmit
 
 
-def parse_args[T: Morphable](args: List[String]) raises -> T:
-    """Parse CLI arguments into a struct T.
+# ===========================================================================
+# Direct Value Assignment Helpers (Retroactive via _CliFieldParse)
+# ===========================================================================
 
-    Arguments are ``--field_name value`` pairs. Bool fields are flags
-    (``--verbose`` toggles to True, no value needed). Underscores in
-    field names are converted to hyphens for CLI args (``my_field``
-    becomes ``--my-field``).
 
-    Parameters:
-        T: The struct type to populate.
+trait _CliFieldParse:
+    @staticmethod
+    def _cli_is_bool() -> Bool:
+        ...
 
-    Args:
-        args: The argument list (without program name).
+    @staticmethod
+    def _cli_is_list() -> Bool:
+        ...
 
-    Returns:
-        A populated struct instance.
-    """
-    var result = T()
+    @staticmethod
+    def _cli_type_hint() -> StaticString:
+        ...
 
-    comptime count = reflect[T].field_count()
-    comptime names = reflect[T].field_names()
-    comptime types = reflect[T].field_types()
+    def _cli_set_bool(mut self, val: Bool) raises:
+        ...
 
-    var i = 0
-    while i < len(args):
-        var arg = args[i]
-        var is_long = arg.startswith("--")
-        var is_short = not is_long and arg.startswith("-") and arg.byte_length() == 2
+    def _cli_apply_str(mut self, raw: String, append_mode: Bool) raises:
+        ...
 
-        if not is_long and not is_short:
-            raise Error("Expected --flag or -x, got: " + arg)
 
-        var flag: String
-        if is_long:
-            flag = String(arg.removeprefix("--"))
+@always_inline
+def _parse_cli_bool(raw: String) raises -> Bool:
+    var b = raw.as_bytes()
+    var n = len(b)
+    if n == 1:
+        if (
+            b[0] == 0x31
+            or b[0] == 0x74
+            or b[0] == 0x54
+            or b[0] == 0x79
+            or b[0] == 0x59
+        ):
+            return True
+        if (
+            b[0] == 0x30
+            or b[0] == 0x66
+            or b[0] == 0x46
+            or b[0] == 0x6E
+            or b[0] == 0x4E
+        ):
+            return False
+    elif n == 4 and (raw == "true" or raw == "True" or raw == "TRUE"):
+        return True
+    elif n == 5 and (raw == "false" or raw == "False" or raw == "FALSE"):
+        return False
+    elif n == 3 and (raw == "yes" or raw == "Yes" or raw == "YES"):
+        return True
+    elif n == 2 and (
+        raw == "no"
+        or raw == "No"
+        or raw == "NO"
+        or raw == "on"
+        or raw == "ON"
+    ):
+        return raw == "on" or raw == "ON"
+    elif n == 3 and (raw == "off" or raw == "Off" or raw == "OFF"):
+        return False
+    raise Error("morph.cli: invalid boolean value '" + raw + "'")
+
+
+def _parse_cli_int[dtype: DType](raw: String) raises -> Scalar[dtype]:
+    var r = ByteReader(raw.as_bytes())
+    var v = r.read_json_int[dtype]()
+    if r.pos != len(r.data):
+        raise Error("morph.cli: invalid integer value '" + raw + "'")
+    return v
+
+
+def _parse_cli_float[dtype: DType](raw: String) raises -> Scalar[dtype]:
+    var r = ByteReader(raw.as_bytes())
+    var v = r.read_json_float[dtype]()
+    if r.pos != len(r.data):
+        raise Error("morph.cli: invalid float value '" + raw + "'")
+    return v
+
+
+__extension SIMD(_CliFieldParse):
+    @staticmethod
+    def _cli_is_bool() -> Bool:
+        return Self.length == 1 and Self.dtype == DType.bool
+
+    @staticmethod
+    def _cli_is_list() -> Bool:
+        return False
+
+    @staticmethod
+    def _cli_type_hint() -> StaticString:
+        comptime if Self.length == 1:
+            comptime if Self.dtype == DType.bool:
+                return "(flag)"
+            elif (
+                Self.dtype == DType.float64
+                or Self.dtype == DType.float32
+                or Self.dtype == DType.float16
+            ):
+                return "<float>"
+            elif Self.dtype.is_unsigned():
+                return "<uint>"
+            else:
+                return "<int>"
         else:
-            flag = String(arg.removeprefix("-"))
+            return "<v1,v2,...>"
 
-        var matched = False
-
-        comptime
-        for idx in range(count):
-            comptime field_name = names[idx]
-            comptime field_type = types[idx]
-            comptime type_name = reflect[field_type].name()
-
-            var cli_name = String(field_name).replace("_", "-")
-            var fn_str = String(field_name)
-            var short_name = chr(Int(fn_str.as_bytes()[0]))
-            if flag == cli_name or (is_short and flag == short_name):
-                matched = True
-                ref field = reflect[T].field_ref[idx](result)
-                comptime assert conforms_to(
-                    type_of(field), _Base
-                ), "morph: struct field must be Deinitable & Movable"
-                var ptr = Pointer(to=field)
-
-                comptime
-                if type_name == BOOL_NAME:
-                    ptr.unsafe_deinit_pointee()
-                    ptr.unsafe_bitcast[Bool]().unsafe_write(True)
-                elif type_name == OPT_BOOL_NAME:
-                    ptr.unsafe_deinit_pointee()
-                    ptr.unsafe_bitcast[Optional[Bool]]().unsafe_write(True)
-                elif type_name == INT_NAME:
-                    i += 1
-                    if i >= len(args):
-                        raise Error("Missing value for --" + cli_name)
-                    var val = atol(args[i])
-                    ptr.unsafe_deinit_pointee()
-                    ptr.unsafe_bitcast[Int]().unsafe_write(val)
-                elif type_name == OPT_INT_NAME:
-                    i += 1
-                    if i >= len(args):
-                        raise Error("Missing value for --" + cli_name)
-                    var val = atol(args[i])
-                    ptr.unsafe_deinit_pointee()
-                    ptr.unsafe_bitcast[Optional[Int]]().unsafe_write(val)
-                elif type_name == INT64_NAME:
-                    i += 1
-                    if i >= len(args):
-                        raise Error("Missing value for --" + cli_name)
-                    var val = atol(args[i])
-                    ptr.unsafe_deinit_pointee()
-                    ptr.unsafe_bitcast[Int64]().unsafe_write(Int64(val))
-                elif type_name == FLOAT64_NAME:
-                    i += 1
-                    if i >= len(args):
-                        raise Error("Missing value for --" + cli_name)
-                    var val = atof(args[i])
-                    ptr.unsafe_deinit_pointee()
-                    ptr.unsafe_bitcast[Float64]().unsafe_write(val)
-                elif type_name == OPT_FLOAT64_NAME:
-                    i += 1
-                    if i >= len(args):
-                        raise Error("Missing value for --" + cli_name)
-                    var val = atof(args[i])
-                    ptr.unsafe_deinit_pointee()
-                    ptr.unsafe_bitcast[Optional[Float64]]().unsafe_write(val)
-                elif type_name == STRING_NAME:
-                    i += 1
-                    if i >= len(args):
-                        raise Error("Missing value for --" + cli_name)
-                    var val = args[i]
-                    ptr.unsafe_deinit_pointee()
-                    ptr.unsafe_bitcast[String]().unsafe_write(val)
-                elif type_name == OPT_STRING_NAME:
-                    i += 1
-                    if i >= len(args):
-                        raise Error("Missing value for --" + cli_name)
-                    var val = args[i]
-                    ptr.unsafe_deinit_pointee()
-                    ptr.unsafe_bitcast[Optional[String]]().unsafe_write(val)
-                elif type_name == LIST_STRING_NAME:
-                    i += 1
-                    if i >= len(args):
-                        raise Error("Missing value for --" + cli_name)
-                    var parts = _split_comma(args[i])
-                    ptr.unsafe_deinit_pointee()
-                    ptr.unsafe_bitcast[List[String]]().unsafe_write(parts^)
-                elif type_name == LIST_INT_NAME:
-                    i += 1
-                    if i >= len(args):
-                        raise Error("Missing value for --" + cli_name)
-                    var parts = _split_comma(args[i])
-                    var int_list = List[Int]()
-                    for pi in range(len(parts)):
-                        int_list.append(atol(parts[pi]))
-                    ptr.unsafe_deinit_pointee()
-                    ptr.unsafe_bitcast[List[Int]]().unsafe_write(int_list^)
-
-        if not matched:
-            raise Error("Unknown flag: --" + flag)
-
-        i += 1
-
-    return result^
-
-
-def usage[T: AnyType]() -> String:
-    """Generate a usage string showing available flags for struct T.
-
-    Parameters:
-        T: The struct type.
-
-    Returns:
-        A usage/help string.
-    """
-    comptime count = reflect[T].field_count()
-    comptime names = reflect[T].field_names()
-    comptime types = reflect[T].field_types()
-
-    var out = String("Options:\n")
-
-    comptime
-    for idx in range(count):
-        comptime field_name = names[idx]
-        comptime field_type = types[idx]
-        comptime type_name = reflect[field_type].name()
-
-        var cli_name = String(field_name).replace("_", "-")
-
-        comptime
-        if type_name == BOOL_NAME or type_name == OPT_BOOL_NAME:
-            out += "  --" + cli_name + "  (flag)\n"
-        elif type_name == INT_NAME or type_name == INT64_NAME or type_name == OPT_INT_NAME:
-            out += "  --" + cli_name + " <int>\n"
-        elif type_name == FLOAT64_NAME or type_name == OPT_FLOAT64_NAME:
-            out += "  --" + cli_name + " <float>\n"
-        elif type_name == STRING_NAME or type_name == OPT_STRING_NAME:
-            out += "  --" + cli_name + " <string>\n"
-        elif type_name == LIST_STRING_NAME:
-            out += "  --" + cli_name + " <a,b,c>\n"
-        elif type_name == LIST_INT_NAME:
-            out += "  --" + cli_name + " <1,2,3>\n"
+    def _cli_set_bool(mut self, val: Bool) raises:
+        comptime if Self.length == 1 and Self.dtype == DType.bool:
+            self = rebind[Self](val)
         else:
-            out += "  --" + cli_name + " <value>\n"
+            raise Error("morph.cli: field is not a boolean flag")
 
+    def _cli_apply_str(mut self, raw: String, append_mode: Bool) raises:
+        comptime if Self.length == 1:
+            comptime if Self.dtype == DType.bool:
+                self = rebind[Self](_parse_cli_bool(raw))
+            elif (
+                Self.dtype == DType.int64
+                or Self.dtype == DType.int32
+                or Self.dtype == DType.int16
+                or Self.dtype == DType.int8
+                or Self.dtype == DType.int
+            ):
+                self = rebind[Self](_parse_cli_int[Self.dtype](raw))
+            elif (
+                Self.dtype == DType.uint64
+                or Self.dtype == DType.uint32
+                or Self.dtype == DType.uint16
+                or Self.dtype == DType.uint8
+                or Self.dtype == DType.uint
+            ):
+                self = rebind[Self](_parse_cli_int[Self.dtype](raw))
+            elif Self.dtype == DType.float64 or Self.dtype == DType.float32:
+                self = rebind[Self](_parse_cli_float[Self.dtype](raw))
+            else:
+                comptime assert False, "morph.cli: unsupported SIMD dtype"
+        else:
+            var parts = _split_comma(raw)
+            if len(parts) != Int(Self.length):
+                raise Error(
+                    "morph.cli: expected "
+                    + String(Int(Self.length))
+                    + " comma-separated values"
+                )
+            comptime for i in range(Self.length):
+                var lane = Scalar[Self.dtype]()
+                lane._cli_apply_str(parts[i], False)
+                self[i] = lane
+
+
+__extension Bool(_CliFieldParse):
+    @staticmethod
+    def _cli_is_bool() -> Bool:
+        return True
+
+    @staticmethod
+    def _cli_is_list() -> Bool:
+        return False
+
+    @staticmethod
+    def _cli_type_hint() -> StaticString:
+        return "(flag)"
+
+    def _cli_set_bool(mut self, val: Bool) raises:
+        self = val
+
+    def _cli_apply_str(mut self, raw: String, append_mode: Bool) raises:
+        self = _parse_cli_bool(raw)
+
+
+__extension String(_CliFieldParse):
+    @staticmethod
+    def _cli_is_bool() -> Bool:
+        return False
+
+    @staticmethod
+    def _cli_is_list() -> Bool:
+        return False
+
+    @staticmethod
+    def _cli_type_hint() -> StaticString:
+        return "<string>"
+
+    def _cli_set_bool(mut self, val: Bool) raises:
+        raise Error("morph.cli: field is not a boolean flag")
+
+    def _cli_apply_str(mut self, raw: String, append_mode: Bool) raises:
+        self = raw
+
+
+__extension Optional(_CliFieldParse):
+    @staticmethod
+    def _cli_is_bool() -> Bool:
+        return is_bool_type[Self.T]()
+
+    @staticmethod
+    def _cli_is_list() -> Bool:
+        return is_list_type[Self.T]()
+
+    @staticmethod
+    def _cli_type_hint() -> StaticString:
+        comptime if conforms_to(Self.T, _CliFieldParse):
+            return downcast[Self.T, _CliFieldParse]._cli_type_hint()
+        return "<value>"
+
+    def _cli_set_bool(mut self, val: Bool) raises:
+        comptime if is_bool_type[Self.T]():
+            rebind[Optional[Bool]](self) = Optional[Bool](val)
+        else:
+            raise Error("morph.cli: Optional field is not Bool")
+
+    def _cli_apply_str(mut self, raw: String, append_mode: Bool) raises:
+        comptime assert conforms_to(
+            Self.T, _CliFieldParse & Defaultable & MorphBase
+        ), "morph.cli: Optional element type not supported"
+        comptime Inner = downcast[
+            Self.T, _CliFieldParse & Defaultable & MorphBase
+        ]
+        if raw == "none" or raw == "null":
+            rebind[Optional[Inner]](self) = None
+            return
+        var inner = Inner()
+        inner._cli_apply_str(raw, False)
+        rebind[Optional[Inner]](self) = Optional[Inner](inner^)
+
+
+__extension List(_CliFieldParse):
+    @staticmethod
+    def _cli_is_bool() -> Bool:
+        return False
+
+    @staticmethod
+    def _cli_is_list() -> Bool:
+        return True
+
+    @staticmethod
+    def _cli_type_hint() -> StaticString:
+        return "<a,b,...>"
+
+    def _cli_set_bool(mut self, val: Bool) raises:
+        raise Error("morph.cli: list field cannot be set as a bare bool flag")
+
+    def _cli_apply_str(mut self, raw: String, append_mode: Bool) raises:
+        comptime assert conforms_to(
+            Self.T, _CliFieldParse & Defaultable & MorphBase
+        ), "morph.cli: List element type not supported"
+        comptime Elem = downcast[
+            Self.T, _CliFieldParse & Defaultable & MorphBase
+        ]
+        ref typed = rebind[List[Elem]](self)
+        if not append_mode:
+            typed.clear()
+        var parts = _split_comma(raw)
+        for i in range(len(parts)):
+            var elem = Elem()
+            elem._cli_apply_str(parts[i], False)
+            typed.append(elem^)
+
+
+# ===========================================================================
+# Recursive Direct Reflection Flag Dispatcher
+# ===========================================================================
+
+
+@always_inline
+def _is_nested_cli_struct[T: AnyType]() -> Bool:
+    return (
+        is_struct_type[T]()
+        and not conforms_to(T, _CliFieldParse)
+        and not conforms_to(T, _MorphEmit)
+        and not conforms_to(T, MorphSerialize)
+        and not conforms_to(T, Serializable)
+        and reflect[T].field_count() > 0
+    )
+
+
+def _split_first_dot(s: String) -> Tuple[String, String, Bool]:
+    var bytes = s.as_bytes()
+    for i in range(len(bytes)):
+        if bytes[i] == 0x2E:  # '.'
+            var head = String(
+                unsafe_from_utf8=Span(unsafe_ptr=bytes.unsafe_ptr(), length=i)
+            )
+            var tail = String(
+                unsafe_from_utf8=Span(
+                    unsafe_ptr=bytes.unsafe_ptr().unsafe_offset(i + 1),
+                    length=len(bytes) - i - 1,
+                )
+            )
+            return (head^, tail^, True)
+    return (s, String(""), False)
+
+
+def _split_equals(s: String) -> Tuple[String, String, Bool]:
+    var bytes = s.as_bytes()
+    for i in range(len(bytes)):
+        if bytes[i] == 0x3D:  # '='
+            var k = String(
+                unsafe_from_utf8=Span(unsafe_ptr=bytes.unsafe_ptr(), length=i)
+            )
+            var v = String(
+                unsafe_from_utf8=Span(
+                    unsafe_ptr=bytes.unsafe_ptr().unsafe_offset(i + 1),
+                    length=len(bytes) - i - 1,
+                )
+            )
+            return (k^, v^, True)
+    return (s, String(""), False)
+
+
+def _split_comma(s: String) -> List[String]:
+    var out = List[String]()
+    var bytes = s.as_bytes()
+    var n = len(bytes)
+    if n == 0:
+        return out^
+    var start = 0
+    for i in range(n + 1):
+        if i == n or bytes[i] == 0x2C:  # ','
+            out.append(
+                String(
+                    unsafe_from_utf8=Span(
+                        unsafe_ptr=bytes.unsafe_ptr().unsafe_offset(start),
+                        length=i - start,
+                    )
+                )
+            )
+            start = i + 1
     return out^
 
 
-def parse_args_positional[T: Morphable](args: List[String]) raises -> T:
-    """Parse CLI arguments with positional arg support.
-
-    Arguments that don't start with ``--`` or ``-`` are treated as positional
-    arguments and assigned to String fields in declaration order. Flags work
-    the same as ``parse_args``.
-
-    Parameters:
-        T: The struct type to populate.
-
-    Args:
-        args: The argument list.
-
-    Returns:
-        A populated struct with positional and flag-based fields set.
-    """
-    var result = T()
-
+def _apply_long_flag[
+    T: AnyType
+](
+    mut target: T,
+    flag_path: String,
+    has_inline_val: Bool,
+    inline_val: String,
+    args: List[String],
+    mut arg_idx: Int,
+    mut seen_lists: List[String],
+    negated: Bool,
+) raises -> Bool:
+    """Recursively match `flag_path` (supporting `a.b.c`) directly against struct `T`."""
     comptime count = reflect[T].field_count()
     comptime names = reflect[T].field_names()
     comptime types = reflect[T].field_types()
 
+    var parts = _split_first_dot(flag_path)
+    ref seg = parts[0]
+    ref rest = parts[1]
+    var has_dot = parts[2]
+
+    comptime for i in range(count):
+        comptime fname = names[i]
+        comptime kebab = comptime_rename[fname, "kebab-case"]
+        comptime ft = types[i]
+
+        if seg == String(kebab) or seg == String(fname):
+            ref field = reflect[T].field_ref[i](target)
+            comptime if _is_nested_cli_struct[ft]():
+                if not has_dot:
+                    raise Error(
+                        "morph.cli: '"
+                        + seg
+                        + "' is a nested struct; use --"
+                        + seg
+                        + ".<field>"
+                    )
+                return _apply_long_flag[ft](
+                    rebind[ft](field),
+                    rest,
+                    has_inline_val,
+                    inline_val,
+                    args,
+                    arg_idx,
+                    seen_lists,
+                    negated,
+                )
+            else:
+                if has_dot:
+                    raise Error(
+                        "morph.cli: field '"
+                        + seg
+                        + "' is not a nested struct"
+                    )
+                comptime if conforms_to(ft, _CliFieldParse):
+                    ref parser = rebind[downcast[ft, _CliFieldParse]](field)
+                    if parser._cli_is_bool():
+                        if has_inline_val:
+                            var b = _parse_cli_bool(inline_val)
+                            parser._cli_set_bool(not b if negated else b)
+                        else:
+                            parser._cli_set_bool(not negated)
+                        return True
+                    if negated:
+                        raise Error(
+                            "morph.cli: --no-"
+                            + flag_path
+                            + " is only valid for boolean flags"
+                        )
+                    var raw_val: String
+                    if has_inline_val:
+                        raw_val = inline_val
+                    else:
+                        arg_idx += 1
+                        if arg_idx >= len(args):
+                            raise Error("Missing value for --" + flag_path)
+                        raw_val = args[arg_idx]
+
+                    var append_mode = False
+                    if parser._cli_is_list():
+                        var already_seen = False
+                        for si in range(len(seen_lists)):
+                            if seen_lists[si] == flag_path:
+                                already_seen = True
+                                break
+                        if already_seen:
+                            append_mode = True
+                        else:
+                            seen_lists.append(flag_path)
+                    parser._cli_apply_str(raw_val, append_mode)
+                    return True
+                else:
+                    raise Error(
+                        "morph.cli: unsupported CLI field type for '"
+                        + seg
+                        + "'"
+                    )
+
+    return False
+
+
+def _apply_short_flag[
+    T: AnyType
+](
+    mut target: T,
+    short_byte: UInt8,
+    has_inline_val: Bool,
+    inline_val: String,
+    args: List[String],
+    mut arg_idx: Int,
+    mut seen_lists: List[String],
+    only_bool: Bool,
+) raises -> Bool:
+    """Match a single-character short flag `-x` against top-level fields of `T`."""
+    comptime count = reflect[T].field_count()
+    comptime names = reflect[T].field_names()
+    comptime types = reflect[T].field_types()
+
+    comptime for i in range(count):
+        comptime fname = names[i]
+        comptime ft = types[i]
+        comptime if not is_private_name[fname]() and not _is_nested_cli_struct[
+            ft
+        ]():
+            comptime first_byte = fname.as_bytes()[0]
+            if short_byte == first_byte:
+                comptime if conforms_to(ft, _CliFieldParse):
+                    ref field = reflect[T].field_ref[i](target)
+                    ref parser = rebind[downcast[ft, _CliFieldParse]](field)
+                    if parser._cli_is_bool():
+                        if has_inline_val:
+                            parser._cli_set_bool(_parse_cli_bool(inline_val))
+                        else:
+                            parser._cli_set_bool(True)
+                        return True
+                    if only_bool:
+                        raise Error(
+                            "morph.cli: combined short flag -"
+                            + chr(Int(short_byte))
+                            + " must be boolean"
+                        )
+                    var raw_val: String
+                    if has_inline_val:
+                        raw_val = inline_val
+                    else:
+                        arg_idx += 1
+                        if arg_idx >= len(args):
+                            raise Error(
+                                "Missing value for -" + chr(Int(short_byte))
+                            )
+                        raw_val = args[arg_idx]
+                    var key = String(fname)
+                    var append_mode = False
+                    if parser._cli_is_list():
+                        var already = False
+                        for si in range(len(seen_lists)):
+                            if seen_lists[si] == key:
+                                already = True
+                                break
+                        if already:
+                            append_mode = True
+                        else:
+                            seen_lists.append(key)
+                    parser._cli_apply_str(raw_val, append_mode)
+                    return True
+    return False
+
+
+def _assign_positional[
+    T: AnyType
+](mut target: T, pos_idx: Int, value: String) raises -> Bool:
+    """Assign positional argument `pos_idx` to the Nth `String` field of `T`."""
+    comptime count = reflect[T].field_count()
+    comptime types = reflect[T].field_types()
+    var seen = 0
+    comptime for i in range(count):
+        comptime ft = types[i]
+        comptime if ft == String:
+            if seen == pos_idx:
+                ref field = reflect[T].field_ref[i](target)
+                rebind[String](field) = value
+                return True
+            seen += 1
+    return False
+
+
+# ===========================================================================
+# Public Parsing API
+# ===========================================================================
+
+
+def apply_args[
+    T: AnyType, allow_positional: Bool = False
+](mut target: T, args: List[String]) raises:
+    """Apply CLI argument overrides directly onto an existing struct instance.
+
+    Useful for layered configuration (e.g. defaults -> config file -> env -> CLI).
+    """
+    var seen_lists = List[String]()
     var positional_idx = 0
+    var only_positionals = False
     var i = 0
+
     while i < len(args):
-        var arg = args[i]
-        var is_long = arg.startswith("--")
-        var is_short = not is_long and arg.startswith("-") and arg.byte_length() == 2
+        ref arg = args[i]
 
-        if not is_long and not is_short:
-            var pos_matched = False
-            var pos_count = 0
-            comptime
-            for idx in range(count):
-                comptime field_name = names[idx]
-                comptime field_type = types[idx]
-                comptime type_name = reflect[field_type].name()
-
-                comptime
-                if type_name == STRING_NAME:
-                    if pos_count == positional_idx:
-                        pos_matched = True
-                        ref field = reflect[T].field_ref[idx](result)
-                        comptime assert conforms_to(
-                            type_of(field), _Base
-                        ), "morph: struct field must be Deinitable & Movable"
-                        var ptr = Pointer(to=field)
-                        ptr.unsafe_deinit_pointee()
-                        ptr.unsafe_bitcast[String]().unsafe_write(arg)
-                    pos_count += 1
-
-            if not pos_matched:
-                raise Error("Too many positional arguments")
-            positional_idx += 1
+        if not only_positionals and arg == "--":
+            only_positionals = True
             i += 1
             continue
 
-        var flag: String
-        if is_long:
-            flag = String(arg.removeprefix("--"))
+        if only_positionals or not arg.startswith("-") or arg == "-":
+            comptime if allow_positional:
+                if not _assign_positional(target, positional_idx, arg):
+                    raise Error("Too many positional arguments: " + arg)
+                positional_idx += 1
+                i += 1
+                continue
+            else:
+                raise Error("Expected --flag or -x, got: " + arg)
+
+        if arg.startswith("--"):
+            var body = String(arg.removeprefix("--"))
+            var kv = _split_equals(body)
+            var flag_name = kv[0]
+            var inline_val = kv[1]
+            var has_inline = kv[2]
+
+            var matched = _apply_long_flag(
+                target,
+                flag_name,
+                has_inline,
+                inline_val,
+                args,
+                i,
+                seen_lists,
+                False,
+            )
+            if not matched and flag_name.startswith("no-"):
+                var positive_name = String(flag_name.removeprefix("no-"))
+                matched = _apply_long_flag(
+                    target,
+                    positive_name,
+                    has_inline,
+                    inline_val,
+                    args,
+                    i,
+                    seen_lists,
+                    True,
+                )
+            if not matched:
+                raise Error("Unknown flag: --" + flag_name)
+            i += 1
+            continue
+
+        # Short flag(s): `-x`, `-x=val`, `-x val`, or combined bool `-vf`
+        var short_body = String(arg.removeprefix("-"))
+        var skv = _split_equals(short_body)
+        var sflags = skv[0]
+        var sval = skv[1]
+        var has_sval = skv[2]
+        var sbytes = sflags.as_bytes()
+
+        if len(sbytes) == 1:
+            if not _apply_short_flag(
+                target, sbytes[0], has_sval, sval, args, i, seen_lists, False
+            ):
+                raise Error("Unknown flag: -" + sflags)
         else:
-            flag = String(arg.removeprefix("-"))
-
-        var matched = False
-
-        comptime
-        for idx in range(count):
-            comptime field_name = names[idx]
-            comptime field_type = types[idx]
-            comptime type_name = reflect[field_type].name()
-
-            var cli_name = String(field_name).replace("_", "-")
-            var fn_str = String(field_name)
-            var short_name = chr(Int(fn_str.as_bytes()[0]))
-            if flag == cli_name or (is_short and flag == short_name):
-                matched = True
-                ref field = reflect[T].field_ref[idx](result)
-                comptime assert conforms_to(
-                    type_of(field), _Base
-                ), "morph: struct field must be Deinitable & Movable"
-                var ptr = Pointer(to=field)
-
-                comptime
-                if type_name == BOOL_NAME:
-                    ptr.unsafe_deinit_pointee()
-                    ptr.unsafe_bitcast[Bool]().unsafe_write(True)
-                elif type_name == INT_NAME:
-                    i += 1
-                    if i >= len(args):
-                        raise Error("Missing value for --" + cli_name)
-                    ptr.unsafe_deinit_pointee()
-                    ptr.unsafe_bitcast[Int]().unsafe_write(atol(args[i]))
-                elif type_name == STRING_NAME:
-                    i += 1
-                    if i >= len(args):
-                        raise Error("Missing value for --" + cli_name)
-                    ptr.unsafe_deinit_pointee()
-                    ptr.unsafe_bitcast[String]().unsafe_write(args[i])
-                elif type_name == FLOAT64_NAME:
-                    i += 1
-                    if i >= len(args):
-                        raise Error("Missing value for --" + cli_name)
-                    ptr.unsafe_deinit_pointee()
-                    ptr.unsafe_bitcast[Float64]().unsafe_write(atof(args[i]))
-                elif type_name == LIST_STRING_NAME:
-                    i += 1
-                    if i >= len(args):
-                        raise Error("Missing value for --" + cli_name)
-                    var parts = _split_comma(args[i])
-                    ptr.unsafe_deinit_pointee()
-                    ptr.unsafe_bitcast[List[String]]().unsafe_write(parts^)
-                elif type_name == LIST_INT_NAME:
-                    i += 1
-                    if i >= len(args):
-                        raise Error("Missing value for --" + cli_name)
-                    var parts = _split_comma(args[i])
-                    var int_list = List[Int]()
-                    for pi in range(len(parts)):
-                        int_list.append(atol(parts[pi]))
-                    ptr.unsafe_deinit_pointee()
-                    ptr.unsafe_bitcast[List[Int]]().unsafe_write(int_list^)
-
-        if not matched:
-            raise Error("Unknown flag: --" + flag)
-
+            if has_sval:
+                raise Error("Cannot use '=' with combined short flags: " + arg)
+            for bi in range(len(sbytes)):
+                var ch = sbytes[bi]
+                if not _apply_short_flag(
+                    target, ch, False, String(""), args, i, seen_lists, True
+                ):
+                    raise Error("Unknown flag: -" + chr(Int(ch)))
         i += 1
 
+
+def parse_args[T: Morphable](args: List[String]) raises -> T:
+    """Parse CLI arguments into a new ``T`` (supports ``--flag val``, ``--flag=val``,
+    ``-f``, ``-vf``, ``--no-flag``, and nested ``--parent.child``).
+    """
+    var result = T()
+    apply_args[T, allow_positional=False](result, args)
+    return result^
+
+
+def parse_args_positional[T: Morphable](args: List[String]) raises -> T:
+    """Parse CLI arguments with positional argument and ``--`` separator support."""
+    var result = T()
+    apply_args[T, allow_positional=True](result, args)
     return result^
 
 
 def parse_args_nested[T: Morphable](args: List[String]) raises -> T:
-    """Parse CLI arguments with dot-notation for nested structs.
+    """Parse CLI arguments including dot-notation nested struct flags.
 
-    Supports ``--parent.child value`` syntax where ``parent`` is a nested
-    struct field and ``child`` is a field within that struct.
-    Top-level flags work the same as ``parse_args``. Uses JSON roundtrip
-    internally to handle nested struct field assignment.
-
-    Parameters:
-        T: The struct type to populate.
-
-    Args:
-        args: The argument list.
-
-    Returns:
-        A populated struct with nested fields set.
+    Direct reflection implementation (identical to ``parse_args`` in v1.0.0;
+    retained for API familiarity).
     """
-    from morph.json.writer import write as _write
-    from morph.json.reader import read as _read
-    from morph.json.value import loads as _loads, dumps as _dumps
-
     var result = T()
-    var json_str = _write(result)
-    var json_val = _loads(json_str)
-
-    var patches = Dict[String, String]()
-    var nested_patches = Dict[String, Dict[String, String]]()
-
-    var i = 0
-    while i < len(args):
-        var arg = args[i]
-        if not arg.startswith("--"):
-            raise Error("Expected --flag, got: " + arg)
-        var flag = String(arg.removeprefix("--"))
-
-        var dot_pos = _find_char(flag, ".")
-        if dot_pos >= 0:
-            var parent = _substr(flag, 0, dot_pos).replace("-", "_")
-            var child = _substr(flag, dot_pos + 1, flag.byte_length()).replace("-", "_")
-            i += 1
-            if i >= len(args):
-                raise Error("Missing value for --" + flag)
-            if parent not in nested_patches:
-                nested_patches[parent] = Dict[String, String]()
-            nested_patches[parent][child] = args[i]
-        else:
-            var field_key = flag.replace("-", "_")
-            var is_bool = _is_bool_field(json_val, field_key)
-            if is_bool:
-                patches[field_key] = "true"
-            else:
-                i += 1
-                if i >= len(args):
-                    raise Error("Missing value for --" + flag)
-                patches[field_key] = args[i]
-        i += 1
-
-    var out = String("{")
-    var keys = json_val.object_keys()
-    var first = True
-    for ki in range(len(keys)):
-        var k = keys[ki]
-        if not first:
-            out += ","
-        first = False
-        out += '"' + k + '":'
-
-        if k in nested_patches:
-            var inner_raw = json_val.get(k)
-            var inner_json = _loads(inner_raw)
-            if inner_json.is_object():
-                var inner_out = String("{")
-                var inner_keys = inner_json.object_keys()
-                var ifirst = True
-                for ik in range(len(inner_keys)):
-                    var ik_name = inner_keys[ik]
-                    if not ifirst:
-                        inner_out += ","
-                    ifirst = False
-                    inner_out += '"' + ik_name + '":'
-                    if ik_name in nested_patches[k]:
-                        var pv = nested_patches[k][ik_name]
-                        inner_out += _maybe_quote(inner_json, ik_name, pv)
-                    else:
-                        inner_out += inner_json.get(ik_name)
-                inner_out += "}"
-                out += inner_out
-            else:
-                out += inner_raw
-        elif k in patches:
-            out += _maybe_quote(json_val, k, patches[k])
-        else:
-            out += json_val.get(k)
-
-    out += "}"
-    return _read[T, default_if_missing=True](out)
-
-
-def _is_bool_field(json: Value, key: String) -> Bool:
-    """Check if a field in the JSON object is a boolean."""
-    try:
-        var raw = json.get(key)
-        return raw == "true" or raw == "false"
-    except:
-        return False
-
-
-def _maybe_quote(json: Value, key: String, val: String) -> String:
-    """Quote the value as a JSON string if the original field is a string type."""
-    from morph.json.value import escape_string as _escape_string
-
-    try:
-        var raw = json.get(key)
-        if raw.byte_length() > 0 and raw.as_bytes()[0] == UInt8(ord('"')):
-            return _escape_string(val)
-    except:
-        pass
-    return val
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
-def _split_comma(s: String) -> List[String]:
-    """Split a string by commas, returning a list of trimmed parts."""
-    var result = List[String]()
-    var current = String("")
-    var data = s.as_bytes()
-    for i in range(len(data)):
-        if data[i] == UInt8(ord(",")):
-            result.append(current^)
-            current = String("")
-        else:
-            current += chr(Int(data[i]))
-    if current.byte_length() > 0:
-        result.append(current^)
+    apply_args[T, allow_positional=False](result, args)
     return result^
 
 
-def _find_char(s: String, c: String) -> Int:
-    """Find the first occurrence of a character in a string. Returns -1 if not found."""
-    var c_bytes = c.as_bytes()
-    if len(c_bytes) == 0:
-        return -1
-    var data = s.as_bytes()
-    var target = c_bytes[0]
-    for i in range(len(data)):
-        if data[i] == target:
-            return i
-    return -1
+# ===========================================================================
+# Auto-Generated Help / Usage Formatter
+# ===========================================================================
 
 
-def _substr(s: String, start: Int, end: Int) -> String:
-    """Extract a substring from start to end (exclusive)."""
-    var out = String("")
-    var data = s.as_bytes()
-    for i in range(start, end):
-        out += chr(Int(data[i]))
-    return out^
+def _collect_usage[T: AnyType](mut w: ByteWriter, prefix: String):
+    comptime count = reflect[T].field_count()
+    comptime names = reflect[T].field_names()
+    comptime types = reflect[T].field_types()
+
+    comptime for i in range(count):
+        comptime fname = names[i]
+        comptime if not is_private_name[fname]():
+            comptime kebab = comptime_rename[fname, "kebab-case"]
+            comptime ft = types[i]
+            var full_name = String(kebab) if prefix.byte_length() == 0 else (
+                prefix + "." + String(kebab)
+            )
+            comptime if _is_nested_cli_struct[ft]():
+                _collect_usage[ft](w, full_name)
+            else:
+                w.write_comptime_bytes["  --"]()
+                w.write_str(full_name)
+                comptime if conforms_to(ft, _CliFieldParse):
+                    comptime hint = downcast[ft, _CliFieldParse]._cli_type_hint()
+                    w.write_byte(0x20)
+                    w.write_str(String(hint))
+                else:
+                    w.write_comptime_bytes[" <value>"]()
+                w.write_byte(0x0A)
+
+
+def usage[T: AnyType](prog: String = String("")) -> String:
+    """Generate formatted CLI usage/help text for struct ``T`` (including nested flags)."""
+    var w = ByteWriter(capacity=256)
+    if prog.byte_length() > 0:
+        w.write_comptime_bytes["Usage: "]()
+        w.write_str(prog)
+        w.write_comptime_bytes[" [OPTIONS]\n\n"]()
+    w.write_comptime_bytes["Options:\n"]()
+    _collect_usage[T](w, String(""))
+    return w^.finish_string()
