@@ -21,25 +21,6 @@ comptime Morphable = Defaultable & Movable & Deinitable
 comptime CopyMorphable = Copyable & Movable & Deinitable
 """Bound for copyable structs (e.g., multi-row CSV or transforms)."""
 
-# Transitional aliases kept only while remaining v0.2.3 format modules migrate.
-comptime _Base = MorphBase
-comptime INT_NAME = reflect[Int].name()
-comptime INT64_NAME = reflect[Int64].name()
-comptime BOOL_NAME = reflect[Bool].name()
-comptime STRING_NAME = reflect[String].name()
-comptime FLOAT64_NAME = reflect[Float64].name()
-comptime FLOAT32_NAME = reflect[Float32].name()
-comptime OPT_INT_NAME = reflect[Optional[Int]].name()
-comptime OPT_STRING_NAME = reflect[Optional[String]].name()
-comptime OPT_FLOAT64_NAME = reflect[Optional[Float64]].name()
-comptime OPT_BOOL_NAME = reflect[Optional[Bool]].name()
-comptime LIST_INT_NAME = reflect[List[Int]].name()
-comptime LIST_STRING_NAME = reflect[List[String]].name()
-comptime LIST_FLOAT64_NAME = reflect[List[Float64]].name()
-comptime LIST_BOOL_NAME = reflect[List[Bool]].name()
-comptime _FLOAT64_SIMD_PREFIX = "SIMD[DType.float64"
-comptime _FLOAT32_SIMD_PREFIX = "SIMD[DType.float32"
-
 
 # ---------------------------------------------------------------------------
 # Retroactive Optional detection & in-place None construction

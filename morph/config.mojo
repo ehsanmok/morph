@@ -44,6 +44,7 @@ from morph.env import (
     apply_env_dict,
 )
 from morph.cli import apply_args
+from morph.validate import validate_or_raise
 
 
 # ===========================================================================
@@ -230,4 +231,9 @@ struct ConfigLoader[
 
     def build(deinit self) -> Self.T:
         """Consume the loader and return the resolved configuration struct."""
+        return self.value^
+
+    def build_validated(deinit self) raises -> Self.T:
+        """Validate the resolved configuration recursively before returning it."""
+        validate_or_raise[Self.T](self.value)
         return self.value^
