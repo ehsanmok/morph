@@ -285,6 +285,70 @@ def _ser_struct_compact_fast[
             enc.w.write_byte(0x7D)
 
 
+def _ser_pretty_fast[
+    T: AnyType,
+    rename: StaticString,
+](mut enc: JsonEncoder[True], value: T) raises:
+    """Fast pretty JSON path with comptime key framing and direct indentation."""
+    comptime if T == String:
+        enc.w.write_json_string(rebind[String](value).as_bytes())
+    elif T == StaticString:
+        enc.w.write_json_string(rebind[StaticString](value).as_bytes())
+    elif scalar_max_bytes[T]() > 0:
+        enc.w.ensure(scalar_max_bytes[T]())
+        _write_scalar_unchecked[T](enc.w, value)
+    elif conforms_to(T, MorphSerialize):
+        rebind[downcast[T, MorphSerialize]](value).morph_serialize(enc)
+    elif conforms_to(T, Serializable):
+        var raw = rebind[downcast[T, Serializable]](value).serialize()
+        enc.w.write_bytes(raw.as_bytes())
+    elif conforms_to(T, _MorphEmit):
+        rebind[downcast[T, _MorphEmit]](value)._morph_emit[
+            JsonEncoder[True], rename, False, False, False, False
+        ](enc)
+    elif reflect[T].is_struct():
+        _ser_struct_pretty_fast[T, rename](enc, value)
+    else:
+        comptime assert False, (
+            "morph.json: unsupported type for serialization: "
+            + reflect[T].name()
+        )
+
+
+def _ser_struct_pretty_fast[
+    T: AnyType,
+    rename: StaticString,
+](mut enc: JsonEncoder[True], value: T) raises:
+    comptime count = reflect[T].field_count()
+    comptime names = reflect[T].field_names()
+    comptime types = reflect[T].field_types()
+
+    comptime if count == 0:
+        enc.w.write_comptime_bytes["{}"]()
+    else:
+        enc.w.write_comptime_bytes["{\n"]()
+        enc.depth += 1
+        var pad = enc.depth * 2
+        comptime for idx in range(count):
+            comptime key = comptime_rename[names[idx], rename]
+            comptime prefix = StaticString('"' + String(key) + '": ')
+            comptime if idx > 0:
+                enc.w.write_comptime_bytes[",\n"]()
+            enc.w.write_spaces(pad)
+            enc.w.write_comptime_bytes[prefix]()
+            ref field = reflect[T].field_ref[idx](value)
+            comptime ftype = types[idx]
+            comptime if scalar_max_bytes[ftype]() > 0:
+                enc.w.ensure(scalar_max_bytes[ftype]())
+                _write_scalar_unchecked[ftype](enc.w, rebind[ftype](field))
+            else:
+                _ser_pretty_fast[ftype, rename](enc, rebind[ftype](field))
+        enc.depth -= 1
+        enc.w.write_byte(0x0A)
+        enc.w.write_spaces(enc.depth * 2)
+        enc.w.write_byte(0x7D)
+
+
 # ===========================================================================
 # Direct streaming flatten
 # ===========================================================================
@@ -360,9 +424,20 @@ def to_json_into[
         and not add_type
         and not as_array
     )
+    comptime fast_pretty = (
+        pretty
+        and not skip_private
+        and not omit_none
+        and not add_type
+        and not as_array
+    )
     comptime if fast_compact:
         _ser_compact_fast[T, rename](
             rebind[JsonEncoder[False]](enc), value
+        )
+    elif fast_pretty:
+        _ser_pretty_fast[T, rename](
+            rebind[JsonEncoder[True]](enc), value
         )
     else:
         encode_value[
@@ -386,7 +461,7 @@ def to_json_bytes[
     as_array: Bool = False,
 ](value: T) raises -> List[UInt8]:
     """Serialize any Mojo value or struct to UTF-8 JSON bytes."""
-    var enc = JsonEncoder[pretty](capacity=256)
+    var enc = JsonEncoder[pretty](capacity=512)
     to_json_into[
         T, pretty, rename, skip_private, omit_none, add_type, as_array
     ](enc, value)
@@ -421,7 +496,7 @@ def to_json[
     Returns:
         RFC 8259 JSON string.
     """
-    var enc = JsonEncoder[pretty](capacity=256)
+    var enc = JsonEncoder[pretty](capacity=512)
     to_json_into[
         T, pretty, rename, skip_private, omit_none, add_type, as_array
     ](enc, value)

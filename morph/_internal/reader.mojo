@@ -453,6 +453,46 @@ struct ByteReader[o: ImmOrigin](Movable):
         return String(unsafe_from_utf8=unesc)
 
     @always_inline
+    def try_match_framed_key[target: StaticString, first: Bool](mut self) -> Bool:
+        """Single-shot comptime SWAR match for compact JSON `"key":` or `,"key":`."""
+        comptime pat: StaticString = ('"' + target + '":') if first else (
+            ',"' + target + '":'
+        )
+        comptime n = pat.byte_length()
+        if self.pos + n > len(self.data):
+            return False
+        var a = self.data.unsafe_ptr().unsafe_offset(self.pos)
+        var b = pat.unsafe_ptr()
+        comptime full8 = n // 8
+        comptime for i in range(full8):
+            comptime off = i * 8
+            if a.unsafe_load[width=8, alignment=1](off) != b.unsafe_load[
+                width=8, alignment=1
+            ](off):
+                return False
+        comptime rem8 = n - full8 * 8
+        comptime off8 = full8 * 8
+        comptime if rem8 >= 4:
+            if a.unsafe_load[width=4, alignment=1](off8) != b.unsafe_load[
+                width=4, alignment=1
+            ](off8):
+                return False
+        comptime rem4 = rem8 - (4 if rem8 >= 4 else 0)
+        comptime off4 = off8 + (4 if rem8 >= 4 else 0)
+        comptime if rem4 >= 2:
+            if a.unsafe_load[width=2, alignment=1](off4) != b.unsafe_load[
+                width=2, alignment=1
+            ](off4):
+                return False
+        comptime rem2 = rem4 - (2 if rem4 >= 2 else 0)
+        comptime off2 = off4 + (2 if rem4 >= 2 else 0)
+        comptime if rem2 == 1:
+            if a.unsafe_offset(off2)[] != b.unsafe_offset(off2)[]:
+                return False
+        self.pos += n
+        return True
+
+    @always_inline
     def read_json_string(mut self) raises -> String:
         var span = self.read_json_string_bounds()
         if not span.escaped:

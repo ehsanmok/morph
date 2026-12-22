@@ -837,6 +837,45 @@ def _encode_struct[
 
 
 @always_inline
+def _span_matches[target: StaticString](data: Span[UInt8, _]) -> Bool:
+    """Comptime SWAR byte comparison between a decoded key span and `target`."""
+    comptime n = target.byte_length()
+    if len(data) != n:
+        return False
+    comptime if n == 0:
+        return True
+    var a = data.unsafe_ptr()
+    var b = target.unsafe_ptr()
+    comptime full8 = n // 8
+    comptime for i in range(full8):
+        comptime off = i * 8
+        if a.unsafe_load[width=8, alignment=1](off) != b.unsafe_load[
+            width=8, alignment=1
+        ](off):
+            return False
+    comptime rem8 = n - full8 * 8
+    comptime off8 = full8 * 8
+    comptime if rem8 >= 4:
+        if a.unsafe_load[width=4, alignment=1](off8) != b.unsafe_load[
+            width=4, alignment=1
+        ](off8):
+            return False
+    comptime rem4 = rem8 - (4 if rem8 >= 4 else 0)
+    comptime off4 = off8 + (4 if rem8 >= 4 else 0)
+    comptime if rem4 >= 2:
+        if a.unsafe_load[width=2, alignment=1](off4) != b.unsafe_load[
+            width=2, alignment=1
+        ](off4):
+            return False
+    comptime rem2 = rem4 - (2 if rem4 >= 2 else 0)
+    comptime off2 = off4 + (2 if rem4 >= 2 else 0)
+    comptime if rem2 == 1:
+        if a.unsafe_offset(off2)[] != b.unsafe_offset(off2)[]:
+            return False
+    return True
+
+
+@always_inline
 def decode_value[
     T: MorphBase,
     D: Decoder,
@@ -1045,6 +1084,7 @@ def _decode_struct_into[
         while dec.decode_map_next(first):
             first = False
             var key = dec.decode_map_key()
+            var kb = key.as_bytes()
             var matched = False
             comptime for idx in range(count):
                 comptime fname = names[idx]
@@ -1052,7 +1092,7 @@ def _decode_struct_into[
                 comptime skip = skip_private and is_private_name[fname]()
                 comptime if not skip:
                     comptime expected = comptime_rename[fname, rename]
-                    if not matched and key == String(expected):
+                    if not matched and _span_matches[expected](kb):
                         matched = True
                         if mask.is_set(idx):
                             dec.decode_skip()

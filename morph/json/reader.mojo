@@ -345,55 +345,61 @@ def _read_json_struct_into[
     # and we're filling fresh uninitialized memory).
     comptime if not skip_private and not use_defaults:
         comptime for idx in range(count):
-            var has_member: Bool
-            try:
-                has_member = dec.r.next_member(idx == 0)
-            except e:
-                destroy_written[T](target, mask)
-                raise e^
-            if not has_member:
-                _finish_json_missing[
-                    T, count, skip_private, default_if_missing, no_optionals
-                ](target, mask)
-                return
-            var key: KeySpan
-            try:
-                key = dec.r.read_json_key()
-            except e:
-                destroy_written[T](target, mask)
-                raise e^
             comptime fname = names[idx]
             comptime ftype = types[idx]
             comptime expected = comptime_rename[fname, rename]
-            if not key.escaped and dec.r.key_matches[expected](key):
-                ref field = reflect[T].field_ref[idx](target)
+            var matched_fast = dec.r.try_match_framed_key[expected, idx == 0]()
+            if not matched_fast:
+                var has_member: Bool
                 try:
-                    _read_json_into[
-                        ftype,
-                        o,
-                        rename=rename,
-                        skip_private=skip_private,
-                        default_if_missing=default_if_missing,
-                        strict=strict,
-                        no_optionals=no_optionals,
-                    ](dec, Pointer(to=field).unsafe_bitcast[ftype]())
+                    has_member = dec.r.next_member(idx == 0)
                 except e:
                     destroy_written[T](target, mask)
-                    raise Error("field '" + String(fname) + "': " + String(e))
-                mask.set(idx)
-            else:
-                _read_json_struct_fallback[
-                    T,
+                    raise e^
+                if not has_member:
+                    _finish_json_missing[
+                        T, count, skip_private, default_if_missing, no_optionals
+                    ](target, mask)
+                    return
+                var key: KeySpan
+                try:
+                    key = dec.r.read_json_key()
+                except e:
+                    destroy_written[T](target, mask)
+                    raise e^
+                if key.escaped or not dec.r.key_matches[expected](key):
+                    _read_json_struct_fallback[
+                        T,
+                        o,
+                        po,
+                        rename,
+                        skip_private,
+                        default_if_missing,
+                        strict,
+                        no_optionals,
+                        False,
+                    ](dec, ptr, mask^, key, True)
+                    return
+            ref field = reflect[T].field_ref[idx](target)
+            try:
+                _read_json_into[
+                    ftype,
                     o,
-                    po,
-                    rename,
-                    skip_private,
-                    default_if_missing,
-                    strict,
-                    no_optionals,
-                    False,
-                ](dec, ptr, mask^, key, True)
-                return
+                    rename=rename,
+                    skip_private=skip_private,
+                    default_if_missing=default_if_missing,
+                    strict=strict,
+                    no_optionals=no_optionals,
+                ](dec, Pointer(to=field).unsafe_bitcast[ftype]())
+            except e:
+                destroy_written[T](target, mask)
+                raise Error("field '" + String(fname) + "': " + String(e))
+            mask.set(idx)
+
+        # Fast-path closing brace `}` for compact JSON
+        if dec.r.pos < len(dec.r.data) and dec.r.peek() == 0x7D:
+            dec.r.pos += 1
+            return
 
         var has_more: Bool
         try:

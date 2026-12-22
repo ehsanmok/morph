@@ -343,7 +343,7 @@ def to_toml_bytes[
     skip_private: Bool = False,
 ](value: T) raises -> List[UInt8]:
     """Serialize a struct to TOML 1.0 UTF-8 bytes."""
-    var enc = TomlInlineEncoder(capacity=256)
+    var enc = TomlInlineEncoder(capacity=512)
     _write_toml_struct[T, rename, skip_private](enc, value, String(""))
     return enc^.finish()
 
@@ -354,7 +354,7 @@ def to_toml[
     skip_private: Bool = False,
 ](value: T) raises -> String:
     """Serialize a struct to a TOML 1.0 string via compile-time reflection."""
-    var enc = TomlInlineEncoder(capacity=256)
+    var enc = TomlInlineEncoder(capacity=512)
     _write_toml_struct[T, rename, skip_private](enc, value, String(""))
     return enc^.finish_string()
 
