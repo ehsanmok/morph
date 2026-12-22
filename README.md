@@ -108,7 +108,7 @@ Plus unified tooling powered by the same reflection engine:
 
 ## Performance: Pure Mojo `morph v1.0.0` vs C++20 `reflect-cpp` & `v0.2.3`
 
-Measured with `pixi run bench` (`mojo build -O3`) and [`benchmarks/bench_reflect_cpp.cpp`](benchmarks/bench_reflect_cpp.cpp) (`clang++ 18.1.8 -std=c++20 -O3 -march=native`) on the same Intel Xeon Platinum 8488C CPU (median of 5 trials, identical nested `User` struct & 1,000-row CSV). Pure Mojo `morph` beats C++20 `reflect-cpp` (`yyjson`, `toml++`, `yaml-cpp`, `msgpack-c`, `jsoncons`) on **18 out of 18** owned-string benchmarks with **zero C/C++ dependencies**:
+Measured with `pixi run bench` (`Mojo 1.3.0`, `mojo build -O3`) and [`benchmarks/bench_reflect_cpp.cpp`](benchmarks/bench_reflect_cpp.cpp) (`Ubuntu clang++ 18.1.8 -std=c++20 -O3 -march=native`) on an Intel Xeon Platinum 8488C (`x86_64`, 16 cores / 32 threads, 32 MiB L2, 105 MiB L3, 128 GiB RAM, Linux 6.12.113), single-threaded median of 5 trials on the same nested `User` struct and 1,000-row CSV. Pure Mojo `morph` beats C++20 `reflect-cpp` (`yyjson`, `toml++`, `yaml-cpp`, `msgpack-c`, `jsoncons`) on **18 out of 18** owned-string benchmarks with **zero C/C++ dependencies**:
 
 | Benchmark | `reflect-cpp` (C++20 `-O3`) | `morph v1.0.0` (owned) | `morph` (borrowed / reuse) | vs `reflect-cpp` | vs `v0.2.3` |
 | :--- | ---: | ---: | ---: | ---: | ---: |

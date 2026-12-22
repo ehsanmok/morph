@@ -7,7 +7,19 @@ summary: Verified -O3 benchmark results comparing morph v1.0.0 against upstream 
 
 # Performance and benchmarks
 
-The numbers below come from [`benchmarks/bench_morph.mojo`](https://github.com/ehsanmok/morph/blob/main/benchmarks/bench_morph.mojo) (`mojo build -O3`) and [`benchmarks/bench_reflect_cpp.cpp`](https://github.com/ehsanmok/morph/blob/main/benchmarks/bench_reflect_cpp.cpp) (`clang++ 18.1.8 -std=c++20 -O3 -march=native`), run on the same Intel Xeon Platinum 8488C CPU. Each figure is the median of 5 trials on the same nested `User` struct (314-byte JSON payload with `Int`, `String`, `Bool`, `Float64`, `List[String]`, nested `Address`, and `Optional[String]`) and a 1,000-row `CsvRow` table (37.3 KB).
+The numbers below come from [`benchmarks/bench_morph.mojo`](https://github.com/ehsanmok/morph/blob/main/benchmarks/bench_morph.mojo) (`mojo build -O3`) and [`benchmarks/bench_reflect_cpp.cpp`](https://github.com/ehsanmok/morph/blob/main/benchmarks/bench_reflect_cpp.cpp) (`clang++ 18.1.8 -std=c++20 -O3 -march=native`). Each figure is the single-threaded median of 5 trials on the same nested `User` struct (314-byte JSON payload with `Int`, `String`, `Bool`, `Float64`, `List[String]`, nested `Address`, and `Optional[String]`) and a 1,000-row `CsvRow` table (37.3 KB).
+
+## Test machine and toolchain
+
+| Component | Specification |
+| :--- | :--- |
+| CPU | Intel Xeon Platinum 8488C (`x86_64`, 16 cores / 32 threads) |
+| Cache | 768 KiB L1d, 512 KiB L1i, 32 MiB L2, 105 MiB L3 |
+| Memory | 128 GiB RAM (123 GiB usable) |
+| OS / Kernel | Linux `6.12.113-138.209.amzn2023.x86_64` |
+| Mojo compiler | `Mojo 1.3.0 (421b1046)` (`mojo build -O3`) |
+| C++ compiler | `Ubuntu clang++ 18.1.8` (`-std=c++20 -O3 -march=native`) |
+| Trial setup | Single-threaded, median of 5 trials (20k serde iters, 200k transform iters, 200 CSV/NDJSON iters) |
 
 Run the Mojo suite locally:
 
