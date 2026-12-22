@@ -8,7 +8,7 @@ nulls, special YAML indicator characters) so round-trips never corrupt strings.
 from std.builtin.rebind import downcast, rebind
 from std.collections import List
 
-from morph._internal.writer import ByteWriter
+from morph._internal.writer import ByteWriter, _ByteWriter
 from morph.format import write_file_bytes
 from morph.reflect import (
     MorphOptional,
@@ -87,17 +87,17 @@ def _comptime_yaml_key_safe[s: StaticString]() -> Bool:
     return True
 
 
-struct YamlEncoder(Encoder, Movable):
+struct YamlEncoder[as_str: Bool = False](Encoder, Movable):
     """Streaming block-style YAML `Encoder` backed by `ByteWriter`."""
 
-    var w: ByteWriter
+    var w: _ByteWriter[Self.as_str]
     var indent: Int
     var depth: Int
     var after_key: Bool
     var after_dash: Bool
 
     def __init__(out self, *, capacity: Int = 512):
-        self.w = ByteWriter(capacity=capacity)
+        self.w = _ByteWriter[Self.as_str](capacity=capacity)
         self.indent = 0
         self.depth = 0
         self.after_key = False
@@ -250,7 +250,7 @@ struct YamlEncoder(Encoder, Movable):
 
 
 @always_inline
-def _yaml_write_scalar[T: AnyType](mut w: ByteWriter, value: T):
+def _yaml_write_scalar[T: AnyType, as_str: Bool](mut w: _ByteWriter[as_str], value: T):
     comptime if T == Bool:
         w.write_bool(rebind[Bool](value))
     elif T == Int:
@@ -286,15 +286,16 @@ def _yaml_ser_fast[
     rename: StaticString = "none",
     skip_private: Bool = False,
     omit_none: Bool = False,
-](mut enc: YamlEncoder, value: T) raises:
+    as_str: Bool = False,
+](mut enc: YamlEncoder[as_str], value: T) raises:
     """Direct comptime-key YAML serializer avoiding runtime key checks."""
     comptime if is_scalar_type[T]():
         enc._begin_scalar()
-        _yaml_write_scalar[T](enc.w, value)
+        _yaml_write_scalar[T, as_str](enc.w, value)
         enc._end_scalar()
         return
     elif conforms_to(T, MorphSerialize) or conforms_to(T, Serializable) or conforms_to(T, _MorphEmit):
-        encode_value[T, YamlEncoder, rename, skip_private, omit_none, False, False](
+        encode_value[T, YamlEncoder[as_str], rename, skip_private, omit_none, False, False](
             value, enc
         )
         return
@@ -354,7 +355,7 @@ def _yaml_ser_fast[
                     comptime if safe_key:
                         comptime if is_scalar_type[ftype]():
                             enc.w.write_comptime_bytes[key + ": "]()
-                            _yaml_write_scalar[ftype](
+                            _yaml_write_scalar[ftype, as_str](
                                 enc.w, rebind[ftype](field)
                             )
                             enc.w.write_byte(0x0A)
@@ -362,19 +363,19 @@ def _yaml_ser_fast[
                             enc.w.write_comptime_bytes[key + ":"]()
                             enc.after_key = True
                             _yaml_ser_fast[
-                                ftype, rename, skip_private, omit_none
+                                ftype, rename, skip_private, omit_none, as_str
                             ](enc, rebind[ftype](field))
                     else:
                         enc.w.write_yaml_string(key.as_bytes())
                         enc.w.write_byte(0x3A)
                         enc.after_key = True
                         _yaml_ser_fast[
-                            ftype, rename, skip_private, omit_none
+                            ftype, rename, skip_private, omit_none, as_str
                         ](enc, rebind[ftype](field))
         enc.encode_map_end(False)
         return
     else:
-        encode_value[T, YamlEncoder, rename, skip_private, omit_none, False, False](
+        encode_value[T, YamlEncoder[as_str], rename, skip_private, omit_none, False, False](
             value, enc
         )
 
@@ -386,8 +387,8 @@ def to_yaml_bytes[
     omit_none: Bool = False,
 ](value: T) raises -> List[UInt8]:
     """Serialize any Mojo value or struct to UTF-8 YAML bytes."""
-    var enc = YamlEncoder(capacity=512)
-    _yaml_ser_fast[T, rename, skip_private, omit_none](enc, value)
+    var enc = YamlEncoder[False](capacity=512)
+    _yaml_ser_fast[T, rename, skip_private, omit_none, False](enc, value)
     return enc^.finish()
 
 
@@ -398,8 +399,8 @@ def to_yaml[
     omit_none: Bool = False,
 ](value: T) raises -> String:
     """Serialize any Mojo value or struct to a YAML 1.2 string."""
-    var enc = YamlEncoder(capacity=512)
-    _yaml_ser_fast[T, rename, skip_private, omit_none](enc, value)
+    var enc = YamlEncoder[True](capacity=512)
+    _yaml_ser_fast[T, rename, skip_private, omit_none, True](enc, value)
     return enc^.finish_string()
 
 

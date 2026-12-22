@@ -12,6 +12,7 @@ Combines:
 
 from std.bit import count_leading_zeros
 from std.builtin.globals import global_constant
+from std.builtin.rebind import rebind, rebind_var
 from std.collections import List
 from std.memory import bitcast, unsafe_memcpy
 from std.memory.unsafe import pack_bits
@@ -229,27 +230,69 @@ def needs_json_escape(b: Span[UInt8, _]) -> Bool:
     return False
 
 
-struct ByteWriter(Movable):
-    """High-performance append-only byte buffer shared across all formats."""
+struct _ByteWriter[as_str: Bool = False](Movable):
+    """High-performance append-only byte buffer shared across all formats.
 
-    var buf: List[UInt8]
+    When `as_str=True`, writes directly into a `String` buffer so
+    `finish_string()` is a zero-copy move (single allocation).
+    """
+
+    comptime Storage = String if Self.as_str else List[UInt8]
+    var buf: Self.Storage
     var pos: Int
 
     def __init__(out self, *, capacity: Int = 256):
-        if capacity > 0:
-            self.buf = List[UInt8](unsafe_uninit_length=capacity)
+        comptime if Self.as_str:
+            if capacity > 0:
+                self.buf = rebind_var[Self.Storage](
+                    String(unsafe_uninit_length=capacity)
+                )
+            else:
+                self.buf = rebind_var[Self.Storage](String())
         else:
-            self.buf = List[UInt8]()
+            if capacity > 0:
+                self.buf = rebind_var[Self.Storage](
+                    List[UInt8](unsafe_uninit_length=capacity)
+                )
+            else:
+                self.buf = rebind_var[Self.Storage](List[UInt8]())
         self.pos = 0
 
     def __init__(out self, var buf: List[UInt8]):
-        self.buf = buf^
+        comptime assert (
+            not Self.as_str
+        ), "List[UInt8] constructor requires ByteWriter (as_str=False)"
+        self.buf = rebind_var[Self.Storage](buf^)
         self.pos = 0
+
+    @always_inline
+    def _cap(self) -> Int:
+        comptime if Self.as_str:
+            return Pointer(to=self.buf).unsafe_bitcast[String]()[].byte_length()
+        else:
+            return len(Pointer(to=self.buf).unsafe_bitcast[List[UInt8]]()[])
+
+    @always_inline
+    def _base_ptr(mut self) -> Pointer[UInt8, origin_of(self.buf)]:
+        comptime if Self.as_str:
+            return (
+                Pointer(to=self.buf)
+                .unsafe_bitcast[String]()[]
+                .unsafe_ptr_mut()
+                .unsafe_origin_cast[origin_of(self.buf)]()
+            )
+        else:
+            return (
+                Pointer(to=self.buf)
+                .unsafe_bitcast[List[UInt8]]()[]
+                .unsafe_ptr()
+                .unsafe_origin_cast[origin_of(self.buf)]()
+            )
 
     @always_inline
     def ensure(mut self, n: Int):
         var need = self.pos + n
-        if need > len(self.buf):
+        if need > self._cap():
             self._grow(need)
 
     @no_inline
@@ -257,7 +300,14 @@ struct ByteWriter(Movable):
         var grown = need * 2
         if grown < 256:
             grown = 256
-        self.buf.resize(unsafe_uninit_length=grown)
+        comptime if Self.as_str:
+            Pointer(to=self.buf).unsafe_bitcast[String]()[].resize(
+                unsafe_uninit_length=grown
+            )
+        else:
+            Pointer(to=self.buf).unsafe_bitcast[List[UInt8]]()[].resize(
+                unsafe_uninit_length=grown
+            )
 
     @always_inline
     def reset(mut self):
@@ -266,7 +316,7 @@ struct ByteWriter(Movable):
 
     @always_inline
     def _put(mut self, c: UInt8):
-        self.buf.unsafe_ptr().unsafe_offset(self.pos)[] = c
+        self._base_ptr().unsafe_offset(self.pos)[] = c
         self.pos += 1
 
     @always_inline
@@ -274,7 +324,7 @@ struct ByteWriter(Movable):
         if count == 0:
             return
         unsafe_memcpy(
-            dest=self.buf.unsafe_ptr().unsafe_offset(self.pos),
+            dest=self._base_ptr().unsafe_offset(self.pos),
             src=src,
             count=count,
         )
@@ -285,7 +335,7 @@ struct ByteWriter(Movable):
         comptime n = s.byte_length()
         comptime if n == 0:
             return
-        var dst = self.buf.unsafe_ptr().unsafe_offset(self.pos)
+        var dst = self._base_ptr().unsafe_offset(self.pos)
         var src = s.unsafe_ptr()
         comptime if n <= 32:
             comptime full8 = n // 8
@@ -326,7 +376,7 @@ struct ByteWriter(Movable):
             return
         self.ensure(n)
         unsafe_memcpy(
-            dest=self.buf.unsafe_ptr().unsafe_offset(self.pos),
+            dest=self._base_ptr().unsafe_offset(self.pos),
             src=data.unsafe_ptr(),
             count=n,
         )
@@ -349,7 +399,7 @@ struct ByteWriter(Movable):
         if count <= 0:
             return
         self.ensure(count)
-        var dst = self.buf.unsafe_ptr().unsafe_offset(self.pos)
+        var dst = self._base_ptr().unsafe_offset(self.pos)
         var i = 0
         while i + 8 <= count:
             dst.unsafe_store[width=8, alignment=1](i, SIMD[DType.uint8, 8](0x20))
@@ -384,7 +434,7 @@ struct ByteWriter(Movable):
     @always_inline
     def _write_uint_unchecked(mut self, v: UInt64):
         var count = _int_digits(v)
-        _write_uint_at(self.buf.unsafe_ptr().unsafe_offset(self.pos), v, count)
+        _write_uint_at(self._base_ptr().unsafe_offset(self.pos), v, count)
         self.pos += count
 
     @always_inline
@@ -402,7 +452,7 @@ struct ByteWriter(Movable):
             mag = UInt64(v)
         var count = _int_digits(mag)
         _write_uint_at(
-            self.buf.unsafe_ptr().unsafe_offset(self.pos), mag, count
+            self._base_ptr().unsafe_offset(self.pos), mag, count
         )
         self.pos += count
 
@@ -417,7 +467,7 @@ struct ByteWriter(Movable):
             self._write_null_unchecked()
             return
         self.pos += _format_finite_float(
-            self.buf.unsafe_ptr().unsafe_offset(self.pos), v
+            self._base_ptr().unsafe_offset(self.pos), v
         )
 
     @always_inline
@@ -638,12 +688,35 @@ struct ByteWriter(Movable):
 
     def finish(deinit self) -> List[UInt8]:
         """Move out the written byte buffer with zero copy."""
-        if self.pos < len(self.buf):
-            self.buf.resize(unsafe_uninit_length=self.pos)
-        return self.buf^
+        comptime if Self.as_str:
+            var s = rebind_var[String](self.buf^)
+            s.resize(unsafe_uninit_length=self.pos)
+            var sp = s.as_bytes()
+            var out = List[UInt8](unsafe_uninit_length=len(sp))
+            if len(sp) > 0:
+                unsafe_memcpy(
+                    dest=out.unsafe_ptr(), src=sp.unsafe_ptr(), count=len(sp)
+                )
+            return out^
+        else:
+            var b = rebind_var[List[UInt8]](self.buf^)
+            if self.pos < len(b):
+                b.resize(unsafe_uninit_length=self.pos)
+            return b^
 
     def finish_string(deinit self) -> String:
-        """Move out the written bytes as a `String`."""
-        if self.pos < len(self.buf):
-            self.buf.resize(unsafe_uninit_length=self.pos)
-        return String(unsafe_from_utf8=self.buf)
+        """Move out the written bytes as a `String` (zero-copy when `as_str=True`)."""
+        comptime if Self.as_str:
+            var s = rebind_var[String](self.buf^)
+            if self.pos < s.byte_length():
+                s.resize(unsafe_uninit_length=self.pos)
+            return s^
+        else:
+            var b = rebind_var[List[UInt8]](self.buf^)
+            if self.pos < len(b):
+                b.resize(unsafe_uninit_length=self.pos)
+            return String(unsafe_from_utf8=b)
+
+
+comptime ByteWriter = _ByteWriter[False]
+comptime StrWriter = _ByteWriter[True]
