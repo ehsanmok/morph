@@ -19,7 +19,13 @@ Supports:
 from std.collections import List, Optional
 from std.memory import bitcast
 
-from morph._internal.reader import _narrow_int, _strtod_span, unescape_json_span
+from morph._internal.reader import (
+    _encode_utf8,
+    _hex_val,
+    _narrow_int,
+    _strtod_span,
+    validate_utf8_span,
+)
 from morph.format import read_file_bytes
 from morph.reflect import MorphBase
 from morph.serde import BorrowedStr, Decoder, decode_value
@@ -33,6 +39,119 @@ comptime _TK_FLOAT: UInt8 = 5
 comptime _TK_BOOL: UInt8 = 6
 
 
+def _unescape_toml_string(
+    data: Span[UInt8, _], start: Int, end: Int, multiline: Bool
+) raises -> List[UInt8]:
+    """Unescape TOML 1.0 basic string (`\\uXXXX`, `\\UXXXXXXXX`, line-ending backslash)."""
+    var out = List[UInt8](capacity=end - start)
+    var i = start
+    while i < end:
+        var c = data[i]
+        if c != 0x5C:  # '\'
+            out.append(c)
+            i += 1
+            continue
+        i += 1
+        if i >= end:
+            raise Error("TOML: unterminated escape sequence")
+        var esc = data[i]
+        if multiline and (
+            esc == 0x20 or esc == 0x09 or esc == 0x0A or esc == 0x0D
+        ):
+            # TOML 1.0 line-ending backslash: must hit a newline, then trim all ws/newlines
+            var saw_nl = False
+            while i < end:
+                var w = data[i]
+                if w == 0x20 or w == 0x09:
+                    i += 1
+                elif w == 0x0A or w == 0x0D:
+                    saw_nl = True
+                    i += 1
+                else:
+                    break
+            if not saw_nl:
+                raise Error("TOML: invalid whitespace after line-ending backslash")
+            continue
+        i += 1
+        if esc == 0x22:  # "
+            out.append(0x22)
+        elif esc == 0x5C:  # \
+            out.append(0x5C)
+        elif esc == 0x62:  # b
+            out.append(0x08)
+        elif esc == 0x66:  # f
+            out.append(0x0C)
+        elif esc == 0x6E:  # n
+            out.append(0x0A)
+        elif esc == 0x72:  # r
+            out.append(0x0D)
+        elif esc == 0x74:  # t
+            out.append(0x09)
+        elif esc == 0x75:  # uXXXX
+            if i + 4 > end:
+                raise Error("TOML: incomplete \\uXXXX escape")
+            var cp: UInt32 = 0
+            for k in range(4):
+                var hv = _hex_val(data[i + k])
+                if hv < 0:
+                    raise Error("TOML: invalid hex digit in \\uXXXX escape")
+                cp = (cp << 4) | UInt32(hv)
+            i += 4
+            if cp >= 0xD800 and cp <= 0xDFFF:
+                raise Error("TOML: surrogate code point forbidden in \\uXXXX")
+            _encode_utf8(out, cp)
+        elif esc == 0x55:  # UXXXXXXXX
+            if i + 8 > end:
+                raise Error("TOML: incomplete \\UXXXXXXXX escape")
+            var cp: UInt32 = 0
+            for k in range(8):
+                var hv = _hex_val(data[i + k])
+                if hv < 0:
+                    raise Error("TOML: invalid hex digit in \\UXXXXXXXX escape")
+                cp = (cp << 4) | UInt32(hv)
+            i += 8
+            if cp > 0x10FFFF or (cp >= 0xD800 and cp <= 0xDFFF):
+                raise Error("TOML: invalid Unicode scalar value in \\UXXXXXXXX")
+            _encode_utf8(out, cp)
+        else:
+            raise Error("TOML: invalid escape sequence '\\" + chr(Int(esc)) + "'")
+    return out^
+
+
+def _is_toml_datetime_token(data: Span[UInt8, _], s: Int, e: Int) -> Bool:
+    """Detect RFC 3339 TOML date / time / date-time tokens."""
+    var n = e - s
+    # Local time: HH:MM:SS...
+    if (
+        n >= 8
+        and data[s] >= 0x30 and data[s] <= 0x39
+        and data[s + 1] >= 0x30 and data[s + 1] <= 0x39
+        and data[s + 2] == 0x3A
+        and data[s + 3] >= 0x30 and data[s + 3] <= 0x39
+        and data[s + 4] >= 0x30 and data[s + 4] <= 0x39
+        and data[s + 5] == 0x3A
+        and data[s + 6] >= 0x30 and data[s + 6] <= 0x39
+        and data[s + 7] >= 0x30 and data[s + 7] <= 0x39
+    ):
+        return True
+    # Local date / date-time: YYYY-MM-DD...
+    if (
+        n >= 10
+        and data[s] >= 0x30 and data[s] <= 0x39
+        and data[s + 1] >= 0x30 and data[s + 1] <= 0x39
+        and data[s + 2] >= 0x30 and data[s + 2] <= 0x39
+        and data[s + 3] >= 0x30 and data[s + 3] <= 0x39
+        and data[s + 4] == 0x2D
+        and data[s + 5] >= 0x30 and data[s + 5] <= 0x39
+        and data[s + 6] >= 0x30 and data[s + 6] <= 0x39
+        and data[s + 7] == 0x2D
+        and data[s + 8] >= 0x30 and data[s + 8] <= 0x39
+        and data[s + 9] >= 0x30 and data[s + 9] <= 0x39
+    ):
+        return True
+    return False
+
+
 struct _TomlNode(Copyable, Movable):
     var kind: UInt8
     var str_start: Int
@@ -43,6 +162,8 @@ struct _TomlNode(Copyable, Movable):
     var uint_val: UInt64
     var float_val: Float64
     var bool_val: Bool
+    var explicit_table: Bool
+    var inline_table: Bool
     var keys: List[String]
     var children: List[Int]
 
@@ -56,6 +177,8 @@ struct _TomlNode(Copyable, Movable):
         self.uint_val = 0
         self.float_val = 0.0
         self.bool_val = False
+        self.explicit_table = False
+        self.inline_table = False
         self.keys = List[String]()
         self.children = List[Int]()
 
@@ -123,18 +246,32 @@ struct _TomlParser[o: ImmOrigin](Movable):
         self.nodes.append(node^)
         return idx
 
-    def _find_or_create_table(mut self, parent: Int, key: String) raises -> Int:
+    def _find_or_create_table(
+        mut self, parent: Int, key: String, *, explicit: Bool = False
+    ) raises -> Int:
+        if self.nodes[parent].inline_table:
+            raise Error("TOML: cannot add keys to inline table")
         for i in range(len(self.nodes[parent].keys)):
             if self.nodes[parent].keys[i] == key:
                 var child = self.nodes[parent].children[i]
                 if self.nodes[child].kind == _TK_TABLE:
+                    if explicit:
+                        if self.nodes[child].explicit_table:
+                            raise Error("TOML: duplicate table '[" + key + "]'")
+                        if self.nodes[child].inline_table:
+                            raise Error(
+                                "TOML: cannot reopen inline table '" + key + "'"
+                            )
+                        self.nodes[child].explicit_table = True
                     return child
-                if self.nodes[child].kind == _TK_ARRAY:
+                if self.nodes[child].kind == _TK_ARRAY and not explicit:
                     var arr_len = len(self.nodes[child].children)
                     if arr_len > 0:
                         return self.nodes[child].children[arr_len - 1]
                 raise Error("TOML: key '" + key + "' redefined as table")
-        var idx = self._new_node(_TomlNode(_TK_TABLE))
+        var node = _TomlNode(_TK_TABLE)
+        node.explicit_table = explicit
+        var idx = self._new_node(node^)
         self.nodes[parent].keys.append(key)
         self.nodes[parent].children.append(idx)
         return idx
@@ -160,8 +297,7 @@ struct _TomlParser[o: ImmOrigin](Movable):
     def _set_key(mut self, table_idx: Int, key: String, val_idx: Int) raises:
         for i in range(len(self.nodes[table_idx].keys)):
             if self.nodes[table_idx].keys[i] == key:
-                self.nodes[table_idx].children[i] = val_idx
-                return
+                raise Error("TOML: duplicate key '" + key + "'")
         self.nodes[table_idx].keys.append(key)
         self.nodes[table_idx].children.append(val_idx)
 
@@ -242,14 +378,21 @@ struct _TomlParser[o: ImmOrigin](Movable):
                     and self.data[self.pos + 1] == 0x22
                     and self.data[self.pos + 2] == 0x22
                 ):
+                    # TOML 1.0 allows up to 2 extra quotes right before closing """
                     var end = self.pos
                     self.pos += 3
+                    while self.pos < n and self.data[self.pos] == 0x22 and (end + 2) >= self.pos - 3:
+                        end += 1
+                        self.pos += 1
                     var node = _TomlNode(_TK_STR)
                     if escaped:
                         node.str_escaped = True
-                        var unesc = unescape_json_span(self.data, start, end)
+                        var unesc = _unescape_toml_string(
+                            self.data, start, end, True
+                        )
                         node.str_owned = String(unsafe_from_utf8=unesc)
                     else:
+                        validate_utf8_span(self.data, start, end)
                         node.str_start = start
                         node.str_end = end
                     return self._new_node(node^)
@@ -271,14 +414,17 @@ struct _TomlParser[o: ImmOrigin](Movable):
                 var node = _TomlNode(_TK_STR)
                 if escaped:
                     node.str_escaped = True
-                    var unesc = unescape_json_span(self.data, start, end)
+                    var unesc = _unescape_toml_string(
+                        self.data, start, end, False
+                    )
                     node.str_owned = String(unsafe_from_utf8=unesc)
                 else:
+                    validate_utf8_span(self.data, start, end)
                     node.str_start = start
                     node.str_end = end
                 return self._new_node(node^)
-            if c == 0x0A or c == 0x0D:
-                raise Error("TOML: unescaped newline in basic string")
+            if (c < 0x20 and c != 0x09) or c == 0x7F:
+                raise Error("TOML: control character in basic string")
             self.pos += 1
         raise Error("TOML: unterminated basic string")
 
@@ -303,6 +449,7 @@ struct _TomlParser[o: ImmOrigin](Movable):
                 ):
                     var end = self.pos
                     self.pos += 3
+                    validate_utf8_span(self.data, start, end)
                     var node = _TomlNode(_TK_STR)
                     node.str_start = start
                     node.str_end = end
@@ -317,12 +464,13 @@ struct _TomlParser[o: ImmOrigin](Movable):
             if c == 0x27:
                 var end = self.pos
                 self.pos += 1
+                validate_utf8_span(self.data, start, end)
                 var node = _TomlNode(_TK_STR)
                 node.str_start = start
                 node.str_end = end
                 return self._new_node(node^)
-            if c == 0x0A or c == 0x0D:
-                raise Error("TOML: newline in single-line literal string")
+            if (c < 0x20 and c != 0x09) or c == 0x7F:
+                raise Error("TOML: control character in literal string")
             self.pos += 1
         raise Error("TOML: unterminated literal string")
 
@@ -356,6 +504,7 @@ struct _TomlParser[o: ImmOrigin](Movable):
         self.skip_ws_inline()
         if not self.eof() and self.peek() == 0x7D:  # }
             self.pos += 1
+            self.nodes[tbl_idx].inline_table = True
             return tbl_idx
         while True:
             self.skip_ws_inline()
@@ -378,6 +527,7 @@ struct _TomlParser[o: ImmOrigin](Movable):
                 self.pos += 1
             elif c == 0x7D:  # }
                 self.pos += 1
+                self.nodes[tbl_idx].inline_table = True
                 return tbl_idx
             else:
                 raise Error("TOML: expected ',' or '}' in inline table")
@@ -434,6 +584,35 @@ struct _TomlParser[o: ImmOrigin](Movable):
         if tok == "nan" or tok == "+nan" or tok == "-nan":
             var node = _TomlNode(_TK_FLOAT)
             node.float_val = bitcast[DType.float64](UInt64(0x7FF8000000000000))
+            return self._new_node(node^)
+        # RFC 3339 date / time / date-time (including space-separated `YYYY-MM-DD HH:MM:SS`)
+        if _is_toml_datetime_token(self.data, start, self.pos):
+            if (
+                self.pos - start == 10
+                and self.pos + 9 <= n
+                and self.data[self.pos] == 0x20
+                and _is_toml_datetime_token(
+                    self.data, self.pos + 1, self.pos + 9
+                )
+            ):
+                self.pos += 1
+                while self.pos < n:
+                    var b = self.data[self.pos]
+                    if (
+                        b == 0x20
+                        or b == 0x09
+                        or b == 0x0A
+                        or b == 0x0D
+                        or b == 0x2C
+                        or b == 0x5D
+                        or b == 0x7D
+                        or b == 0x23
+                    ):
+                        break
+                    self.pos += 1
+            var node = _TomlNode(_TK_STR)
+            node.str_start = start
+            node.str_end = self.pos
             return self._new_node(node^)
         return self._parse_number_token(raw)
 
@@ -567,7 +746,7 @@ struct _TomlParser[o: ImmOrigin](Movable):
                     )
                 else:
                     cur_table = self._find_or_create_table(
-                        tbl, path[len(path) - 1]
+                        tbl, path[len(path) - 1], explicit=True
                     )
             else:
                 var path = self.parse_dotted_key()

@@ -99,6 +99,55 @@ def _strtod_span(data: Span[UInt8, _], start: Int, end: Int) -> Float64:
     return external_call["strtod", Float64](heap.unsafe_ptr(), Int(0))
 
 
+def validate_utf8_span(data: Span[UInt8, _], start: Int, end: Int) raises:
+    """Validate RFC 3629 UTF-8 byte sequences in `data[start:end]`."""
+    var i = start
+    var ptr = data.unsafe_ptr()
+    while i < end:
+        var b0 = ptr.unsafe_offset(i)[]
+        if b0 < 0x80:
+            i += 1
+            continue
+        if b0 >= 0xC2 and b0 <= 0xDF:
+            if i + 1 >= end:
+                raise Error("truncated 2-byte UTF-8 sequence")
+            var b1 = ptr.unsafe_offset(i + 1)[]
+            if (b1 & 0xC0) != 0x80:
+                raise Error("invalid UTF-8 continuation byte")
+            i += 2
+        elif b0 >= 0xE0 and b0 <= 0xEF:
+            if i + 2 >= end:
+                raise Error("truncated 3-byte UTF-8 sequence")
+            var b1 = ptr.unsafe_offset(i + 1)[]
+            var b2 = ptr.unsafe_offset(i + 2)[]
+            if (b1 & 0xC0) != 0x80 or (b2 & 0xC0) != 0x80:
+                raise Error("invalid UTF-8 continuation byte")
+            if b0 == 0xE0 and b1 < 0xA0:
+                raise Error("overlong 3-byte UTF-8 sequence")
+            if b0 == 0xED and b1 >= 0xA0:
+                raise Error("UTF-16 surrogate code point in UTF-8")
+            i += 3
+        elif b0 >= 0xF0 and b0 <= 0xF4:
+            if i + 3 >= end:
+                raise Error("truncated 4-byte UTF-8 sequence")
+            var b1 = ptr.unsafe_offset(i + 1)[]
+            var b2 = ptr.unsafe_offset(i + 2)[]
+            var b3 = ptr.unsafe_offset(i + 3)[]
+            if (
+                (b1 & 0xC0) != 0x80
+                or (b2 & 0xC0) != 0x80
+                or (b3 & 0xC0) != 0x80
+            ):
+                raise Error("invalid UTF-8 continuation byte")
+            if b0 == 0xF0 and b1 < 0x90:
+                raise Error("overlong 4-byte UTF-8 sequence")
+            if b0 == 0xF4 and b1 > 0x8F:
+                raise Error("UTF-8 code point above U+10FFFF")
+            i += 4
+        else:
+            raise Error("invalid UTF-8 leading byte")
+
+
 def _encode_utf8(mut out: List[UInt8], cp: UInt32):
     if cp <= 0x7F:
         out.append(UInt8(cp))
@@ -349,6 +398,7 @@ struct ByteReader[o: ImmOrigin](Movable):
         var ptr = self.data.unsafe_ptr()
         var p = start
         var escaped = False
+        var non_ascii: UInt8 = 0
         var q = SIMD[DType.uint8, _BLOCK](_QUOTE)
         var bs = SIMD[DType.uint8, _BLOCK](_BACKSLASH)
         var sp = SIMD[DType.uint8, _BLOCK](_SPACE)
@@ -359,13 +409,21 @@ struct ByteReader[o: ImmOrigin](Movable):
                 var hit = chunk.eq(q) | chunk.eq(bs) | chunk.lt(sp)
                 var mask = Int(pack_bits(hit))
                 if mask != 0:
-                    p += Int(count_trailing_zeros(UInt64(mask)))
+                    var off = Int(count_trailing_zeros(UInt64(mask)))
+                    var high_mask = UInt64(pack_bits(chunk.ge(0x80)))
+                    var before_mask = (UInt64(1) << UInt64(off)) - 1
+                    if (high_mask & before_mask) != 0:
+                        non_ascii = 0x80
+                    p += off
                     break
+                non_ascii |= chunk.reduce_or()
                 p += _BLOCK
             if p >= n:
                 raise self.error("unterminated JSON string")
             var c = ptr.unsafe_offset(p)[]
             if c == _QUOTE:
+                if (non_ascii & 0x80) != 0:
+                    validate_utf8_span(self.data, start, p)
                 self.pos = p + 1
                 return KeySpan(start, p, escaped)
             if c == _BACKSLASH:
@@ -376,6 +434,7 @@ struct ByteReader[o: ImmOrigin](Movable):
                 continue
             if c < _SPACE:
                 raise self.error("unescaped control character in JSON string")
+            non_ascii |= c
             p += 1
 
     @always_inline

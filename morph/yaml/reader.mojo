@@ -15,7 +15,7 @@ Supports:
 - `.inf`, `-.inf`, `.nan`, hex `0x`, octal `0o`, and zero-copy `BorrowedStr[o]`
 """
 
-from std.collections import List, Optional
+from std.collections import Dict, List, Optional
 from std.memory import bitcast
 
 from morph._internal.reader import _narrow_int, _strtod_span, unescape_json_span
@@ -150,12 +150,14 @@ struct _YamlParser[o: ImmOrigin](Movable):
     var lines: List[_YamlLine]
     var raw_lines: List[Tuple[Int, Int]]
     var nodes: List[_YamlNode]
+    var anchors: Dict[String, Int]
 
     def __init__(out self, data: Span[UInt8, Self.o]):
         self.data = data
         self.lines = List[_YamlLine](capacity=32)
         self.raw_lines = List[Tuple[Int, Int]](capacity=32)
         self.nodes = List[_YamlNode](capacity=32)
+        self.anchors = Dict[String, Int]()
         self._tokenize_lines()
 
     def _new_node(mut self, var node: _YamlNode) -> Int:
@@ -209,6 +211,24 @@ struct _YamlParser[o: ImmOrigin](Movable):
             return self._new_node(_YamlNode(_YK_NULL))
 
         var first = self.data[s]
+        # Anchor (&name value)
+        if first == 0x26:  # '&'
+            var ae = s + 1
+            while ae < e and self.data[ae] != 0x20 and self.data[ae] != 0x09:
+                ae += 1
+            var aname = String(unsafe_from_utf8=self.data[s + 1 : ae])
+            var rest = _trim_bounds(self.data, ae, e)
+            var idx = self._parse_scalar(rest[0], rest[1])
+            self.anchors[aname^] = idx
+            return idx
+
+        # Alias (*name)
+        if first == 0x2A:  # '*'
+            var aname = String(unsafe_from_utf8=self.data[s + 1 : e])
+            if aname not in self.anchors:
+                raise Error("YAML: undefined alias '*" + aname + "'")
+            return self.anchors[aname]
+
         if first == 0x22 and e - s >= 2 and self.data[e - 1] == 0x22:
             var has_esc = False
             for i in range(s + 1, e - 1):
@@ -249,31 +269,11 @@ struct _YamlParser[o: ImmOrigin](Movable):
         var tok = StringSpan(unsafe_from_utf8=raw)
         if tok == "null" or tok == "Null" or tok == "NULL" or tok == "~":
             return self._new_node(_YamlNode(_YK_NULL))
-        if (
-            tok == "true"
-            or tok == "True"
-            or tok == "TRUE"
-            or tok == "yes"
-            or tok == "Yes"
-            or tok == "YES"
-            or tok == "on"
-            or tok == "On"
-            or tok == "ON"
-        ):
+        if tok == "true" or tok == "True" or tok == "TRUE":
             var node = _YamlNode(_YK_BOOL)
             node.bool_val = True
             return self._new_node(node^)
-        if (
-            tok == "false"
-            or tok == "False"
-            or tok == "FALSE"
-            or tok == "no"
-            or tok == "No"
-            or tok == "NO"
-            or tok == "off"
-            or tok == "Off"
-            or tok == "OFF"
-        ):
+        if tok == "false" or tok == "False" or tok == "FALSE":
             var node = _YamlNode(_YK_BOOL)
             node.bool_val = False
             return self._new_node(node^)
@@ -318,7 +318,7 @@ struct _YamlParser[o: ImmOrigin](Movable):
         if c0 < 0x30 or c0 > 0x39:
             return -1
 
-        # Hex 0x...
+        # Hex 0x... and Octal 0o...
         if not neg and idx + 2 < e and c0 == 0x30 and self.data[idx + 1] == 0x78:
             var acc: UInt64 = 0
             for i in range(idx + 2, e):
@@ -333,6 +333,17 @@ struct _YamlParser[o: ImmOrigin](Movable):
                 if d < 0:
                     return -1
                 acc = acc * 16 + UInt64(d)
+            var node = _YamlNode(_YK_UINT)
+            node.uint_val = acc
+            return self._new_node(node^)
+
+        if not neg and idx + 2 < e and c0 == 0x30 and self.data[idx + 1] == 0x6F:
+            var acc: UInt64 = 0
+            for i in range(idx + 2, e):
+                var b = self.data[i]
+                if b < 0x30 or b > 0x37:
+                    return -1
+                acc = acc * 8 + UInt64(b - 0x30)
             var node = _YamlNode(_YK_UINT)
             node.uint_val = acc
             return self._new_node(node^)
@@ -448,6 +459,39 @@ struct _YamlParser[o: ImmOrigin](Movable):
             self.nodes[seq_idx].children.append(child)
         return seq_idx
 
+    def _put_map_entry(
+        mut self, map_idx: Int, var key: String, val_idx: Int, overwrite: Bool
+    ):
+        for i in range(len(self.nodes[map_idx].keys)):
+            if self.nodes[map_idx].keys[i] == key:
+                if overwrite:
+                    self.nodes[map_idx].children[i] = val_idx
+                return
+        self.nodes[map_idx].keys.append(key^)
+        self.nodes[map_idx].children.append(val_idx)
+
+    def _apply_merge_key(mut self, map_idx: Int, val_idx: Int) raises:
+        var kind = self.nodes[val_idx].kind
+        if kind == _YK_MAP:
+            var n = len(self.nodes[val_idx].keys)
+            for i in range(n):
+                var mk = self.nodes[val_idx].keys[i]
+                var mv = self.nodes[val_idx].children[i]
+                self._put_map_entry(map_idx, mk^, mv, overwrite=False)
+        elif kind == _YK_SEQ:
+            var n = len(self.nodes[val_idx].children)
+            for i in range(n):
+                var src = self.nodes[val_idx].children[i]
+                if self.nodes[src].kind != _YK_MAP:
+                    raise Error("YAML: merge key sequence element must be a mapping")
+                var m = len(self.nodes[src].keys)
+                for j in range(m):
+                    var mk = self.nodes[src].keys[j]
+                    var mv = self.nodes[src].children[j]
+                    self._put_map_entry(map_idx, mk^, mv, overwrite=False)
+        else:
+            raise Error("YAML: merge key '<<' expects a mapping or sequence of mappings")
+
     def _parse_flow_map(mut self, s: Int, e: Int) raises -> Int:
         if self.data[e - 1] != 0x7D:
             raise Error("YAML: unterminated flow mapping")
@@ -461,8 +505,10 @@ struct _YamlParser[o: ImmOrigin](Movable):
                 raise Error("YAML: expected ':' in flow mapping")
             var key = self._unquote_key(p0, colon)
             var child = self._parse_scalar(colon + 1, p1)
-            self.nodes[map_idx].keys.append(key^)
-            self.nodes[map_idx].children.append(child)
+            if key == "<<":
+                self._apply_merge_key(map_idx, child)
+            else:
+                self._put_map_entry(map_idx, key^, child, overwrite=True)
         return map_idx
 
     def _parse_block_scalar(
@@ -597,12 +643,22 @@ struct _YamlParser[o: ImmOrigin](Movable):
         mut self, mut li: Int, key_indent: Int, vs: Int, ve: Int
     ) raises -> Int:
         if vs < ve:
+            # Handle block anchor on its own line (`defaults: &base`)
+            if self.data[vs] == 0x26:  # '&'
+                var ae = vs + 1
+                while ae < ve and self.data[ae] != 0x20 and self.data[ae] != 0x09:
+                    ae += 1
+                var aname = String(unsafe_from_utf8=self.data[vs + 1 : ae])
+                var rest = _trim_bounds(self.data, ae, ve)
+                var idx = self._parse_map_value(li, key_indent, rest[0], rest[1])
+                self.anchors[aname^] = idx
+                return idx
             var tok = StringSpan(unsafe_from_utf8=self.data[vs:ve])
-            if tok == "|" or tok == "|-":
+            if tok == "|" or tok == "|-" or tok == "|+":
                 return self._parse_block_scalar(
                     li, key_indent, False, tok == "|-"
                 )
-            if tok == ">" or tok == ">-":
+            if tok == ">" or tok == ">-" or tok == ">+":
                 return self._parse_block_scalar(
                     li, key_indent, True, tok == ">-"
                 )
@@ -637,8 +693,10 @@ struct _YamlParser[o: ImmOrigin](Movable):
             var vb = _trim_bounds(self.data, colon + 1, ln.end)
             li += 1
             var val_idx = self._parse_map_value(li, base_indent, vb[0], vb[1])
-            self.nodes[map_idx].keys.append(key^)
-            self.nodes[map_idx].children.append(val_idx)
+            if key == "<<":
+                self._apply_merge_key(map_idx, val_idx)
+            else:
+                self._put_map_entry(map_idx, key^, val_idx, overwrite=True)
         return map_idx
 
     def into_nodes(deinit self) -> List[_YamlNode]:
@@ -696,9 +754,34 @@ struct YamlDecoder[o: ImmOrigin](Decoder, Movable):
         return self.nodes[self.cur].kind == _YK_NULL
 
     def decode_bool(mut self) raises -> Bool:
-        if self.nodes[self.cur].kind != _YK_BOOL:
-            raise Error("YAML: expected bool")
-        return self.nodes[self.cur].bool_val
+        if self.nodes[self.cur].kind == _YK_BOOL:
+            return self.nodes[self.cur].bool_val
+        # YAML 1.1 compatibility when target field is explicitly Bool (while keeping String fields YAML 1.2 Core Schema)
+        if self.nodes[self.cur].kind == _YK_STR and not self.nodes[self.cur].str_owned_flag:
+            var tok = StringSpan(
+                unsafe_from_utf8=self.data[
+                    self.nodes[self.cur].str_start : self.nodes[self.cur].str_end
+                ]
+            )
+            if (
+                tok == "yes"
+                or tok == "Yes"
+                or tok == "YES"
+                or tok == "on"
+                or tok == "On"
+                or tok == "ON"
+            ):
+                return True
+            if (
+                tok == "no"
+                or tok == "No"
+                or tok == "NO"
+                or tok == "off"
+                or tok == "Off"
+                or tok == "OFF"
+            ):
+                return False
+        raise Error("YAML: expected bool")
 
     def decode_int[dtype: DType](mut self) raises -> Scalar[dtype]:
         var k = self.nodes[self.cur].kind

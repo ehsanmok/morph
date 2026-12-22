@@ -183,21 +183,24 @@ struct CborEncoder(Encoder, Movable):
 # ===========================================================================
 
 
+comptime _CBOR_MAX_DEPTH: Int = 64
+
+
 struct CborDecoder[o: ImmOrigin](Decoder, Movable):
     """Streaming RFC 8949 CBOR decoder with indefinite-length & ``BorrowedStr[o]`` support."""
 
     var r: ByteReader[Self.o]
     # Negative sentinel (-1) denotes indefinite-length container terminated by 0xFF
-    var seq_rem: Array[Int, 64]
+    var seq_rem: Array[Int, _CBOR_MAX_DEPTH]
     var seq_depth: Int
-    var map_rem: Array[Int, 64]
+    var map_rem: Array[Int, _CBOR_MAX_DEPTH]
     var map_depth: Int
 
     def __init__(out self, data: Span[UInt8, Self.o]):
         self.r = ByteReader(data)
-        self.seq_rem = Array[Int, 64](fill=0)
+        self.seq_rem = Array[Int, _CBOR_MAX_DEPTH](fill=0)
         self.seq_depth = 0
-        self.map_rem = Array[Int, 64](fill=0)
+        self.map_rem = Array[Int, _CBOR_MAX_DEPTH](fill=0)
         self.map_depth = 0
 
     def _read_arg(mut self, ai: UInt8) raises -> UInt64:
@@ -348,6 +351,8 @@ struct CborDecoder[o: ImmOrigin](Decoder, Movable):
     @always_inline
     def decode_seq_begin(mut self) raises -> Int:
         self._skip_tags()
+        if self.seq_depth >= _CBOR_MAX_DEPTH:
+            raise Error("morph.cbor: maximum array nesting depth exceeded")
         var b = self.r.read_u8()
         var major = b >> 5
         var ai = b & 0x1F
@@ -370,7 +375,9 @@ struct CborDecoder[o: ImmOrigin](Decoder, Movable):
         var top = self.seq_depth - 1
         var rem = self.seq_rem[top]
         if rem < 0:
-            if self.r.pos < len(self.r.data) and self.r.peek() == 0xFF:
+            if self.r.eof():
+                raise Error("morph.cbor: unexpected EOF in indefinite array")
+            if self.r.peek() == 0xFF:
                 self.r.pos += 1
                 self.seq_depth = top
                 return False
@@ -384,6 +391,8 @@ struct CborDecoder[o: ImmOrigin](Decoder, Movable):
     @always_inline
     def decode_map_begin(mut self) raises -> Int:
         self._skip_tags()
+        if self.map_depth >= _CBOR_MAX_DEPTH:
+            raise Error("morph.cbor: maximum map nesting depth exceeded")
         var b = self.r.read_u8()
         var major = b >> 5
         var ai = b & 0x1F
@@ -406,7 +415,9 @@ struct CborDecoder[o: ImmOrigin](Decoder, Movable):
         var top = self.map_depth - 1
         var rem = self.map_rem[top]
         if rem < 0:
-            if self.r.pos < len(self.r.data) and self.r.peek() == 0xFF:
+            if self.r.eof():
+                raise Error("morph.cbor: unexpected EOF in indefinite map")
+            if self.r.peek() == 0xFF:
                 self.r.pos += 1
                 self.map_depth = top
                 return False
@@ -421,6 +432,11 @@ struct CborDecoder[o: ImmOrigin](Decoder, Movable):
         return self.decode_str()
 
     def decode_skip(mut self) raises:
+        self._decode_skip_depth(0)
+
+    def _decode_skip_depth(mut self, depth: Int) raises:
+        if depth >= _CBOR_MAX_DEPTH:
+            raise Error("morph.cbor: maximum nesting depth exceeded")
         self._skip_tags()
         var b = self.r.read_u8()
         var major = b >> 5
@@ -433,6 +449,10 @@ struct CborDecoder[o: ImmOrigin](Decoder, Movable):
                     var cb = self.r.read_u8()
                     if cb == 0xFF:
                         break
+                    if (cb >> 5) != major or (cb & 0x1F) == 31:
+                        raise Error(
+                            "morph.cbor: invalid chunk in indefinite string"
+                        )
                     var clen = Int(self._read_arg(cb & 0x1F))
                     _ = self.r.read_bytes(clen)
             else:
@@ -440,26 +460,38 @@ struct CborDecoder[o: ImmOrigin](Decoder, Movable):
                 _ = self.r.read_bytes(n)
         elif major == 4:
             if ai == 31:
-                while self.r.peek() != 0xFF:
-                    self.decode_skip()
-                self.r.pos += 1
+                while True:
+                    if self.r.eof():
+                        raise Error(
+                            "morph.cbor: unexpected EOF in indefinite array"
+                        )
+                    if self.r.peek() == 0xFF:
+                        self.r.pos += 1
+                        break
+                    self._decode_skip_depth(depth + 1)
             else:
                 var count = Int(self._read_arg(ai))
                 for _ in range(count):
-                    self.decode_skip()
+                    self._decode_skip_depth(depth + 1)
         elif major == 5:
             if ai == 31:
-                while self.r.peek() != 0xFF:
-                    self.decode_skip()
-                    self.decode_skip()
-                self.r.pos += 1
+                while True:
+                    if self.r.eof():
+                        raise Error(
+                            "morph.cbor: unexpected EOF in indefinite map"
+                        )
+                    if self.r.peek() == 0xFF:
+                        self.r.pos += 1
+                        break
+                    self._decode_skip_depth(depth + 1)
+                    self._decode_skip_depth(depth + 1)
             else:
                 var count = Int(self._read_arg(ai))
                 for _ in range(count * 2):
-                    self.decode_skip()
+                    self._decode_skip_depth(depth + 1)
         elif major == 6:
             _ = self._read_arg(ai)
-            self.decode_skip()
+            self._decode_skip_depth(depth + 1)
         else:
             # Major 7: simple values & floats
             if ai <= 23:
@@ -525,7 +557,7 @@ def from_cbor_borrowed[
 ](data: Span[UInt8, o]) raises -> T:
     """Deserialize CBOR bytes into ``T`` with zero-copy ``BorrowedStr[o]``."""
     var dec = CborDecoder(data)
-    return decode_value[
+    var res = decode_value[
         T,
         CborDecoder[o],
         rename=rename,
@@ -534,6 +566,9 @@ def from_cbor_borrowed[
         strict=strict,
         as_array=as_array,
     ](dec)
+    if not dec.r.eof():
+        raise Error("morph.cbor: unexpected trailing bytes")
+    return res^
 
 
 def from_cbor[

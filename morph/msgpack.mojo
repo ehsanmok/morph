@@ -204,20 +204,23 @@ struct MsgPackEncoder(Encoder, Movable):
 # ===========================================================================
 
 
+comptime _MSGPACK_MAX_DEPTH: Int = 64
+
+
 struct MsgPackDecoder[o: ImmOrigin](Decoder, Movable):
     """Streaming MessagePack decoder with zero-copy ``BorrowedStr[o]`` support."""
 
     var r: ByteReader[Self.o]
-    var seq_rem: Array[Int, 64]
+    var seq_rem: Array[Int, _MSGPACK_MAX_DEPTH]
     var seq_depth: Int
-    var map_rem: Array[Int, 64]
+    var map_rem: Array[Int, _MSGPACK_MAX_DEPTH]
     var map_depth: Int
 
     def __init__(out self, data: Span[UInt8, Self.o]):
         self.r = ByteReader(data)
-        self.seq_rem = Array[Int, 64](fill=0)
+        self.seq_rem = Array[Int, _MSGPACK_MAX_DEPTH](fill=0)
         self.seq_depth = 0
-        self.map_rem = Array[Int, 64](fill=0)
+        self.map_rem = Array[Int, _MSGPACK_MAX_DEPTH](fill=0)
         self.map_depth = 0
 
     @always_inline
@@ -360,6 +363,8 @@ struct MsgPackDecoder[o: ImmOrigin](Decoder, Movable):
 
     @always_inline
     def decode_seq_begin(mut self) raises -> Int:
+        if self.seq_depth >= _MSGPACK_MAX_DEPTH:
+            raise Error("morph.msgpack: maximum array nesting depth exceeded")
         var tag = self.r.read_u8()
         var count: Int
         if (tag & 0xF0) == 0x90:
@@ -388,6 +393,8 @@ struct MsgPackDecoder[o: ImmOrigin](Decoder, Movable):
 
     @always_inline
     def decode_map_begin(mut self) raises -> Int:
+        if self.map_depth >= _MSGPACK_MAX_DEPTH:
+            raise Error("morph.msgpack: maximum map nesting depth exceeded")
         var tag = self.r.read_u8()
         var count: Int
         if (tag & 0xF0) == 0x80:
@@ -418,17 +425,22 @@ struct MsgPackDecoder[o: ImmOrigin](Decoder, Movable):
         return self.decode_str()
 
     def decode_skip(mut self) raises:
+        self._decode_skip_depth(0)
+
+    def _decode_skip_depth(mut self, depth: Int) raises:
+        if depth >= _MSGPACK_MAX_DEPTH:
+            raise Error("morph.msgpack: maximum nesting depth exceeded")
         var tag = self.r.read_u8()
         if tag <= 0x7F or tag >= 0xE0 or tag == 0xC0 or tag == 0xC2 or tag == 0xC3:
             return
         elif (tag & 0xF0) == 0x80:
             var count = Int(tag & 0x0F)
             for _ in range(count * 2):
-                self.decode_skip()
+                self._decode_skip_depth(depth + 1)
         elif (tag & 0xF0) == 0x90:
             var count = Int(tag & 0x0F)
             for _ in range(count):
-                self.decode_skip()
+                self._decode_skip_depth(depth + 1)
         elif (tag & 0xE0) == 0xA0:
             _ = self.r.read_bytes(Int(tag & 0x1F))
         elif tag == 0xC4 or tag == 0xD9:
@@ -473,19 +485,19 @@ struct MsgPackDecoder[o: ImmOrigin](Decoder, Movable):
         elif tag == 0xDC:
             var count = Int(self.r.read_be16())
             for _ in range(count):
-                self.decode_skip()
+                self._decode_skip_depth(depth + 1)
         elif tag == 0xDD:
             var count = Int(self.r.read_be32())
             for _ in range(count):
-                self.decode_skip()
+                self._decode_skip_depth(depth + 1)
         elif tag == 0xDE:
             var count = Int(self.r.read_be16())
             for _ in range(count * 2):
-                self.decode_skip()
+                self._decode_skip_depth(depth + 1)
         elif tag == 0xDF:
             var count = Int(self.r.read_be32())
             for _ in range(count * 2):
-                self.decode_skip()
+                self._decode_skip_depth(depth + 1)
         else:
             raise Error(
                 "morph.msgpack: invalid tag byte " + String(Int(tag))
@@ -539,7 +551,7 @@ def from_msgpack_borrowed[
 ](data: Span[UInt8, o]) raises -> T:
     """Deserialize MessagePack bytes into ``T`` with zero-copy ``BorrowedStr[o]``."""
     var dec = MsgPackDecoder(data)
-    return decode_value[
+    var res = decode_value[
         T,
         MsgPackDecoder[o],
         rename=rename,
@@ -548,6 +560,9 @@ def from_msgpack_borrowed[
         strict=strict,
         as_array=as_array,
     ](dec)
+    if not dec.r.eof():
+        raise Error("morph.msgpack: unexpected trailing bytes")
+    return res^
 
 
 def from_msgpack[
