@@ -36,41 +36,41 @@
         "mcpDiagram": {
           "tool": "create_diagram",
           "input": {
-            "title": "morph 9-Format Ecosystem & Auto-Detected File I/O / Transcoding",
+            "title": "morph 9-Format Ecosystem",
             "direction": "DOWN",
             "nodes": [
               {
                 "id": "api",
-                "label": "Unified API\nload_file[T] · save_file · transcode[T]",
+                "label": "One struct T\nreflect[T] · 9 formats",
                 "kind": "client"
               },
               {
                 "id": "json",
-                "label": "JSON\nCompact · Pretty · Flat\n~1.7 GB/s write · 1.1 GB/s read",
+                "label": "JSON\nCompact · Pretty · Flat\n~1.8 GB/s write · 2.2 GB/s read",
                 "kind": "service",
                 "group": "web"
               },
               {
                 "id": "ndjson",
-                "label": "NDJSON\nLine-delimited streams\n~760 MB/s read",
+                "label": "NDJSON\nLine-delimited streams\n~1.5 GB/s read",
                 "kind": "service",
                 "group": "web"
               },
               {
                 "id": "csv",
-                "label": "CSV / TSV\nSIMD scanner · RFC 4180\n~760 MB/s borrowed",
+                "label": "CSV / TSV\nSIMD scanner · RFC 4180\n~750 MB/s borrowed",
                 "kind": "service",
                 "group": "web"
               },
               {
                 "id": "toml",
-                "label": "TOML 1.0\nSections & inline tables\n~800 MB/s write",
+                "label": "TOML 1.0\nSections & inline tables\n~850 MB/s write",
                 "kind": "service",
                 "group": "human"
               },
               {
                 "id": "yaml",
-                "label": "YAML 1.2\nBlock & flow · Anchors\n~600 MB/s write",
+                "label": "YAML 1.2\nBlock & flow · Anchors\n~480 MB/s write",
                 "kind": "service",
                 "group": "human"
               },
@@ -82,13 +82,13 @@
               },
               {
                 "id": "mp",
-                "label": "MessagePack\nMap & as_array compact\n2.2 GB/s write · 1.6 GB/s read",
+                "label": "MessagePack\nMap & as_array compact\n2.1 GB/s write · 1.7 GB/s read",
                 "kind": "database",
                 "group": "bin"
               },
               {
                 "id": "cbor",
-                "label": "CBOR (RFC 8949)\nTags & indefinite streams\n2.4 GB/s write · 1.1 GB/s read",
+                "label": "CBOR (RFC 8949)\nTags & indefinite streams\n2.2 GB/s write · 1.1 GB/s read",
                 "kind": "database",
                 "group": "bin"
               }
@@ -158,18 +158,18 @@
             "layerSpacing": 52
           },
           "type": "flowchart",
-          "title": "morph 9-Format Ecosystem & Auto-Detected File I/O / Transcoding",
+          "title": "morph 9-Format Ecosystem",
           "editable": true
         }
       },
-      "text": "morph 9-Format Ecosystem & Auto-Detected File I/O / Transcoding",
+      "text": "morph 9-Format Ecosystem",
       "fontSize": 28,
       "baseFontSize": null,
       "fontFamily": 7,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "morph 9-Format Ecosystem & Auto-Detected File I/O / Transcoding",
+      "originalText": "morph 9-Format Ecosystem",
       "autoResize": true,
       "lineHeight": 1.15,
       "labelPosition": null
@@ -208,41 +208,41 @@
         "mcpDiagram": {
           "tool": "create_diagram",
           "input": {
-            "title": "morph 9-Format Ecosystem & Auto-Detected File I/O / Transcoding",
+            "title": "morph 9-Format Ecosystem",
             "direction": "DOWN",
             "nodes": [
               {
                 "id": "api",
-                "label": "Unified API\nload_file[T] · save_file · transcode[T]",
+                "label": "One struct T\nreflect[T] · 9 formats",
                 "kind": "client"
               },
               {
                 "id": "json",
-                "label": "JSON\nCompact · Pretty · Flat\n~1.7 GB/s write · 1.1 GB/s read",
+                "label": "JSON\nCompact · Pretty · Flat\n~1.8 GB/s write · 2.2 GB/s read",
                 "kind": "service",
                 "group": "web"
               },
               {
                 "id": "ndjson",
-                "label": "NDJSON\nLine-delimited streams\n~760 MB/s read",
+                "label": "NDJSON\nLine-delimited streams\n~1.5 GB/s read",
                 "kind": "service",
                 "group": "web"
               },
               {
                 "id": "csv",
-                "label": "CSV / TSV\nSIMD scanner · RFC 4180\n~760 MB/s borrowed",
+                "label": "CSV / TSV\nSIMD scanner · RFC 4180\n~750 MB/s borrowed",
                 "kind": "service",
                 "group": "web"
               },
               {
                 "id": "toml",
-                "label": "TOML 1.0\nSections & inline tables\n~800 MB/s write",
+                "label": "TOML 1.0\nSections & inline tables\n~850 MB/s write",
                 "kind": "service",
                 "group": "human"
               },
               {
                 "id": "yaml",
-                "label": "YAML 1.2\nBlock & flow · Anchors\n~600 MB/s write",
+                "label": "YAML 1.2\nBlock & flow · Anchors\n~480 MB/s write",
                 "kind": "service",
                 "group": "human"
               },
@@ -254,13 +254,13 @@
               },
               {
                 "id": "mp",
-                "label": "MessagePack\nMap & as_array compact\n2.2 GB/s write · 1.6 GB/s read",
+                "label": "MessagePack\nMap & as_array compact\n2.1 GB/s write · 1.7 GB/s read",
                 "kind": "database",
                 "group": "bin"
               },
               {
                 "id": "cbor",
-                "label": "CBOR (RFC 8949)\nTags & indefinite streams\n2.4 GB/s write · 1.1 GB/s read",
+                "label": "CBOR (RFC 8949)\nTags & indefinite streams\n2.2 GB/s write · 1.1 GB/s read",
                 "kind": "database",
                 "group": "bin"
               }
@@ -330,7 +330,7 @@
             "layerSpacing": 52
           },
           "type": "flowchart",
-          "title": "morph 9-Format Ecosystem & Auto-Detected File I/O / Transcoding",
+          "title": "morph 9-Format Ecosystem",
           "editable": true
         }
       }
@@ -2095,14 +2095,14 @@
       "created": 1797909632110,
       "link": null,
       "locked": false,
-      "text": "JSON\nCompact · Pretty ·\nFlat\n~1.7 GB/s write · 1.1\nGB/s read",
+      "text": "JSON\nCompact · Pretty ·\nFlat\n~1.8 GB/s write · 2.2\nGB/s read",
       "fontSize": 20,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "center",
       "verticalAlign": "middle",
       "containerId": "reENcxO7oXkQ25ot2PyAA",
-      "originalText": "JSON\nCompact · Pretty ·\nFlat\n~1.7 GB/s write · 1.1\nGB/s read",
+      "originalText": "JSON\nCompact · Pretty ·\nFlat\n~1.8 GB/s write · 2.2\nGB/s read",
       "autoResize": true,
       "lineHeight": 1.25,
       "labelPosition": null
@@ -2135,14 +2135,14 @@
       "created": 1797909632111,
       "link": null,
       "locked": false,
-      "text": "NDJSON\nLine-delimited\nstreams\n~760 MB/s read",
+      "text": "NDJSON\nLine-delimited\nstreams\n~1.5 GB/s read",
       "fontSize": 20,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "center",
       "verticalAlign": "middle",
       "containerId": "4YBd44WZdQoYdNxOZ6sx_",
-      "originalText": "NDJSON\nLine-delimited\nstreams\n~760 MB/s read",
+      "originalText": "NDJSON\nLine-delimited\nstreams\n~1.5 GB/s read",
       "autoResize": true,
       "lineHeight": 1.25,
       "labelPosition": null
@@ -2175,14 +2175,14 @@
       "created": 1797909632111,
       "link": null,
       "locked": false,
-      "text": "CSV / TSV\nSIMD scanner · RFC\n4180\n~760 MB/s\nborrowed",
+      "text": "CSV / TSV\nSIMD scanner · RFC\n4180\n~750 MB/s\nborrowed",
       "fontSize": 20,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "center",
       "verticalAlign": "middle",
       "containerId": "_w8V_rrShrM3uYX-kWOxF",
-      "originalText": "CSV / TSV\nSIMD scanner · RFC\n4180\n~760 MB/s\nborrowed",
+      "originalText": "CSV / TSV\nSIMD scanner · RFC\n4180\n~750 MB/s\nborrowed",
       "autoResize": true,
       "lineHeight": 1.25,
       "labelPosition": null
@@ -2215,14 +2215,14 @@
       "created": 1797909632111,
       "link": null,
       "locked": false,
-      "text": "TOML 1.0\nSections & inline\ntables\n~800 MB/s write",
+      "text": "TOML 1.0\nSections & inline\ntables\n~850 MB/s write",
       "fontSize": 20,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "center",
       "verticalAlign": "middle",
       "containerId": "tfDKwiXPtlbsXmKHC1rYn",
-      "originalText": "TOML 1.0\nSections & inline\ntables\n~800 MB/s write",
+      "originalText": "TOML 1.0\nSections & inline\ntables\n~850 MB/s write",
       "autoResize": true,
       "lineHeight": 1.25,
       "labelPosition": null
@@ -2255,14 +2255,14 @@
       "created": 1797909632111,
       "link": null,
       "locked": false,
-      "text": "YAML 1.2\nBlock & flow ·\nAnchors\n~600 MB/s write",
+      "text": "YAML 1.2\nBlock & flow ·\nAnchors\n~480 MB/s write",
       "fontSize": 20,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "center",
       "verticalAlign": "middle",
       "containerId": "SbcUkEyivp7bv_Gk50wy5",
-      "originalText": "YAML 1.2\nBlock & flow ·\nAnchors\n~600 MB/s write",
+      "originalText": "YAML 1.2\nBlock & flow ·\nAnchors\n~480 MB/s write",
       "autoResize": true,
       "lineHeight": 1.25,
       "labelPosition": null
@@ -2335,14 +2335,14 @@
       "created": 1797909632112,
       "link": null,
       "locked": false,
-      "text": "MessagePack\nMap & as_array\ncompact\n2.2 GB/s write · 1.6\nGB/s read",
+      "text": "MessagePack\nMap & as_array\ncompact\n2.1 GB/s write · 1.7\nGB/s read",
       "fontSize": 17,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "center",
       "verticalAlign": "middle",
       "containerId": "qDBKNWXJVxFbqrOpLrv1q",
-      "originalText": "MessagePack\nMap & as_array\ncompact\n2.2 GB/s write · 1.6\nGB/s read",
+      "originalText": "MessagePack\nMap & as_array\ncompact\n2.1 GB/s write · 1.7\nGB/s read",
       "autoResize": true,
       "lineHeight": 1.25,
       "labelPosition": null
@@ -2375,14 +2375,14 @@
       "created": 1797909632112,
       "link": null,
       "locked": false,
-      "text": "CBOR (RFC 8949)\nTags & indefinite\nstreams\n2.4 GB/s write · 1.1\nGB/s read",
+      "text": "CBOR (RFC 8949)\nTags & indefinite\nstreams\n2.2 GB/s write · 1.1\nGB/s read",
       "fontSize": 17,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "center",
       "verticalAlign": "middle",
       "containerId": "vRVSXWifpq7vVyi-K-wF6",
-      "originalText": "CBOR (RFC 8949)\nTags & indefinite\nstreams\n2.4 GB/s write · 1.1\nGB/s read",
+      "originalText": "CBOR (RFC 8949)\nTags & indefinite\nstreams\n2.2 GB/s write · 1.1\nGB/s read",
       "autoResize": true,
       "lineHeight": 1.25,
       "labelPosition": null
@@ -2415,14 +2415,14 @@
       "created": 1797909632112,
       "link": null,
       "locked": false,
-      "text": "Unified API\nload_file[T] ·\nsave_file ·\ntranscode[T]",
+      "text": "One struct T\nreflect[T] ·\n9 formats",
       "fontSize": 20,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "center",
       "verticalAlign": "middle",
       "containerId": "XP4sVTKaKE-5XT8kvcTfa",
-      "originalText": "Unified API\nload_file[T] ·\nsave_file ·\ntranscode[T]",
+      "originalText": "One struct T\nreflect[T] ·\n9 formats",
       "autoResize": true,
       "lineHeight": 1.25,
       "labelPosition": null

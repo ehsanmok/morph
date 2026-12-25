@@ -56,7 +56,7 @@
               },
               {
                 "id": "osenv",
-                "label": "4. OS Env Vars\nAPP__DB__PORT=5433",
+                "label": "4. OS Env Vars\nAPP_DB__PORT=5433",
                 "kind": "service"
               },
               {
@@ -611,7 +611,7 @@
               },
               {
                 "id": "osenv",
-                "label": "4. OS Env Vars\nAPP__DB__PORT=5433",
+                "label": "4. OS Env Vars\nAPP_DB__PORT=5433",
                 "kind": "service"
               },
               {
@@ -1346,14 +1346,14 @@
       "created": 1797909627155,
       "link": null,
       "locked": false,
-      "text": "4. OS Env Vars\nAPP__DB__PORT=5433",
+      "text": "4. OS Env Vars\nAPP_DB__PORT=5433",
       "fontSize": 20,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "center",
       "verticalAlign": "middle",
       "containerId": "lk1pQlRGR5DvjsrlQZcY-",
-      "originalText": "4. OS Env Vars\nAPP__DB__PORT=5433",
+      "originalText": "4. OS Env Vars\nAPP_DB__PORT=5433",
       "autoResize": true,
       "lineHeight": 1.25,
       "labelPosition": null
