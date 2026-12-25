@@ -162,6 +162,10 @@ def parse_event(raw: String) raises:
     var owned_copy: String = ev.kind.to_owned()
 ```
 
+![BorrowedStr borrows from the input buffer unless the string has escapes, in which case it owns a String](../diagrams/borrowed-str.excalidraw.svg)
+
+The choice is made for each string. Without escapes, the field is a view into your buffer. With escapes, the decoded bytes differ from the input, so the field has to own them.
+
 On the benchmark `User` struct, switching from `String` to `BorrowedStr[o]` increases JSON decode throughput from 951 MB/s to 2,222 MB/s.
 
 ## Opaque subtrees with `RawJson[o]`
