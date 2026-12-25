@@ -91,11 +91,11 @@
             "groups": [
               {
                 "id": "enc",
-                "label": "Serialization Path (up to 2.4 GB/s)"
+                "label": "Serialization Path (up to 2.2 GB/s)"
               },
               {
                 "id": "dec",
-                "label": "Deserialization Path (up to 1.6 GB/s · Zero-Copy BorrowedStr[o])"
+                "label": "Deserialization Path (up to 2.2 GB/s · Zero-Copy BorrowedStr[o])"
               }
             ],
             "edges": [
@@ -241,11 +241,11 @@
             "groups": [
               {
                 "id": "enc",
-                "label": "Serialization Path (up to 2.4 GB/s)"
+                "label": "Serialization Path (up to 2.2 GB/s)"
               },
               {
                 "id": "dec",
-                "label": "Deserialization Path (up to 1.6 GB/s · Zero-Copy BorrowedStr[o])"
+                "label": "Deserialization Path (up to 2.2 GB/s · Zero-Copy BorrowedStr[o])"
               }
             ],
             "edges": [
@@ -1221,14 +1221,14 @@
       "created": 1797909622257,
       "link": null,
       "locked": false,
-      "text": "Deserialization Path (up to 1.6 GB/s · Zero-Copy BorrowedStr[o])",
+      "text": "Deserialization Path (up to 2.2 GB/s · Zero-Copy BorrowedStr[o])",
       "fontSize": 20,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "center",
       "verticalAlign": "middle",
       "containerId": "JhdKEtgFmDbM9Ycju0XDo",
-      "originalText": "Deserialization Path (up to 1.6 GB/s · Zero-Copy BorrowedStr[o])",
+      "originalText": "Deserialization Path (up to 2.2 GB/s · Zero-Copy BorrowedStr[o])",
       "autoResize": true,
       "lineHeight": 1.25,
       "labelPosition": null
@@ -1261,14 +1261,14 @@
       "created": 1797909622257,
       "link": null,
       "locked": false,
-      "text": "Serialization Path (up to 2.4 GB/s)",
+      "text": "Serialization Path (up to 2.2 GB/s)",
       "fontSize": 20,
       "baseFontSize": null,
       "fontFamily": 5,
       "textAlign": "center",
       "verticalAlign": "middle",
       "containerId": "pZevLPAucAoaoGKQo8Gyc",
-      "originalText": "Serialization Path (up to 2.4 GB/s)",
+      "originalText": "Serialization Path (up to 2.2 GB/s)",
       "autoResize": true,
       "lineHeight": 1.25,
       "labelPosition": null
