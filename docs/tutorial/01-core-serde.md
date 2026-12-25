@@ -63,6 +63,11 @@ def main() raises:
     print(decoded.name, decoded.address.city)
 ```
 
+<!-- output -->
+```text
+Ada Lovelace London
+```
+
 `morph.json` also exports `write` and `read` as aliases for `to_json` and `from_json`.
 
 ## Compile-time parameters and key renaming
@@ -98,7 +103,7 @@ struct ApiUser(Copyable, Movable, Defaultable):
         self.nickname = None
 
 
-def demo() raises:
+def main() raises:
     var u = ApiUser(42, "Ada", "secret", None)
 
     # camelCase keys, omit `_internal_token`, omit `nickname` when None
@@ -107,7 +112,7 @@ def demo() raises:
         skip_private=True,
         omit_none=True,
     ](u)
-    # {"userId":42,"displayName":"Ada"}
+    print(out)
 
     # Reject unknown keys while filling skipped/omitted fields from defaults
     var back = from_json[
@@ -117,6 +122,13 @@ def demo() raises:
         default_if_missing=True,
         strict=True,
     ](out)
+    print(back.user_id, back.display_name, Bool(back.nickname))
+```
+
+<!-- output -->
+```text
+{"userId":42,"displayName":"Ada"}
+42 Ada False
 ```
 
 ## Flattened JSON and dynamic `Value`
@@ -126,17 +138,47 @@ When an API expects nested struct fields flattened into the parent object with d
 ```mojo
 from morph.json import write_flat
 
-var flat = write_flat(user)
-# {"id":42,"name":"Ada Lovelace",...,"address.city":"London","address.zip_code":"SW1A",...}
+
+@fieldwise_init
+struct Address(Copyable, Movable):
+    var city: String
+    var zip_code: String
+
+
+@fieldwise_init
+struct User(Copyable, Movable):
+    var id: Int64
+    var name: String
+    var address: Address
+
+
+def main() raises:
+    var user = User(42, "Ada Lovelace", Address("London", "SW1A"))
+    print(write_flat(user))
 ```
 
-For payloads with unknown or mixed shapes, parse into `morph.json.Value` (or embed a `Value` field inside a typed struct):
+<!-- output -->
+```text
+{"id":42,"name":"Ada Lovelace","city":"London","zip_code":"SW1A"}
+```
+
+For payloads with unknown or mixed shapes, parse into `morph.json.Value` with `loads`, then read members with `get_value` and `array_items`:
 
 ```mojo
-from morph.json import parse_value, Value
+from morph.json.value import loads
 
-var doc = parse_value('{"status":"ok","items":[1,2,3]}')
-print(doc.is_object(), doc["status"].as_string())
+
+def main() raises:
+    var doc = loads('{"status":"ok","items":[1,2,3]}')
+    print(doc.is_object(), doc.get_value("status").as_string())
+    var items = doc.get_value("items").array_items()
+    print(len(items), items[0].as_int())
+```
+
+<!-- output -->
+```text
+True ok
+3 1
 ```
 
 ## Zero-copy decoding with `BorrowedStr[o]`
@@ -155,11 +197,22 @@ struct Event[o: ImmOrigin](Copyable, Movable):
     var payload: BorrowedStr[Self.o]
 
 
-def parse_event(raw: String) raises:
+def main() raises:
+    var raw = String('{"id":7,"kind":"created","payload":"line one\\nline two"}')
     var bytes = raw.as_bytes()
     var ev = from_json_borrowed[Event[bytes.origin]](bytes)
-    print("zero-copy:", ev.kind.is_borrowed(), "value:", ev.kind.as_str())
-    var owned_copy: String = ev.kind.to_owned()
+
+    print("kind borrowed:", ev.kind.is_borrowed(), "value:", ev.kind.as_span())
+    print("payload borrowed:", ev.payload.is_borrowed())
+    var owned_copy: String = ev.kind.to_string()
+    print(owned_copy)
+```
+
+<!-- output -->
+```text
+kind borrowed: True value: created
+payload borrowed: False
+created
 ```
 
 ![BorrowedStr borrows from the input buffer unless the string has escapes, in which case it owns a String](../diagrams/borrowed-str.excalidraw.svg)
@@ -168,25 +221,31 @@ The choice is made for each string. Without escapes, the field is a view into yo
 
 On the benchmark `User` struct, switching from `String` to `BorrowedStr[o]` increases JSON decode throughput from 951 MB/s to 2,222 MB/s.
 
-## Opaque subtrees with `RawJson[o]`
+## Pre-encoded subtrees with `RawJson[o]`
 
-`RawJson[o]` captures an arbitrary JSON value (object, array, string, number, boolean, or null) as a raw slice without parsing its interior, and writes those exact bytes back during serialization:
+`RawJson[o]` wraps bytes that are already JSON, and the encoder writes them out unchanged. Use it to splice a cached or forwarded fragment into a response. It works for encoding only: a struct with a `RawJson` field does not compile with `from_json` or `from_json_borrowed`.
 
 ```mojo
-from morph.serde import BorrowedStr, RawJson
-from morph.json import from_json_borrowed, to_json
+from morph.serde import RawJson
+from morph.json import to_json
 
 
 @fieldwise_init
 struct Envelope[o: ImmOrigin](Copyable, Movable):
-    var topic: BorrowedStr[Self.o]
+    var topic: String
     var body: RawJson[Self.o]
 
 
-def forward(raw: String) raises -> String:
-    var bytes = raw.as_bytes()
-    var env = from_json_borrowed[Envelope[bytes.origin]](bytes)
-    return to_json(env)
+def main() raises:
+    var cached = String('{"sku":"A-1","qty":[1,2]}')
+    var bytes = cached.as_bytes()
+    var env = Envelope[bytes.origin]("orders", RawJson(bytes))
+    print(to_json(env))
+```
+
+<!-- output -->
+```text
+{"topic":"orders","body":{"sku":"A-1","qty":[1,2]}}
 ```
 
 ## Output buffer reuse with `to_json_into`
@@ -197,13 +256,27 @@ In request loops or batch exporters, reuse a `JsonEncoder` across messages to av
 from morph.json import JsonEncoder, to_json_into
 
 
-def emit_batch(items: List[User]) raises:
+@fieldwise_init
+struct Item(Copyable, Movable):
+    var id: Int
+    var name: String
+
+
+def main() raises:
+    var items: List[Item] = [Item(1, "bolt"), Item(2, "nut")]
     var enc = JsonEncoder[False](capacity=512)
     for i in range(len(items)):
-        enc.w.reset()
+        enc.w.pos = 0  # rewind, keeping the allocation
         to_json_into(enc, items[i])
-        var span = enc.w.as_span()
+        var span = Span(enc.w.buf)[: enc.w.pos]
         # write `span` to a socket or file
+        print(String(unsafe_from_utf8=span))
+```
+
+<!-- output -->
+```text
+{"id":1,"name":"bolt"}
+{"id":2,"name":"nut"}
 ```
 
 ## Custom codecs
@@ -212,6 +285,7 @@ Implement `MorphSerialize` and `MorphDeserialize` once to customize encoding acr
 
 ```mojo
 from morph.serde import Encoder, Decoder, MorphSerialize, MorphDeserialize
+from morph.json import to_json, from_json
 
 
 @fieldwise_init
@@ -241,10 +315,25 @@ struct Color(Copyable, Movable, MorphSerialize, MorphDeserialize):
         var b = dec.decode_int[DType.uint8]()
         _ = dec.decode_seq_next(False)
         return Color(r, g, b)
+
+
+def main() raises:
+    var text = to_json(Color(255, 128, 0))
+    print(text)
+    var back = from_json[Color](text)
+    print(back.r, back.g, back.b)
 ```
 
-For JSON-only custom string formats, you can also implement `Serializable` (`to_json_value(self) -> String`) and `Deserializable` (`from_json_value(raw: String) raises -> Self`).
+<!-- output -->
+```text
+[255,128,0]
+255 128 0
+```
+
+For JSON-only custom string formats, you can also implement `Serializable` (`serialize(self) raises -> String`, returning raw JSON that is written as is) and `Deserializable` (`deserialize(data: String) raises -> Self`, receiving the contents of a JSON string).
 
 ## Error handling and partial cleanup
 
 All decoders raise descriptive `Error` values naming the failing field, expected type, or unexpected key (under `strict=True`). If decoding fails partway through a struct, `morph` tracks initialized fields in `FieldMask[N]` and destroys only the fields already written before propagating the error, so partially decoded structs never leak memory or drop uninitialized slots.
+
+Next: [2. Config, .env, and CLI](02-config-and-cli.md).

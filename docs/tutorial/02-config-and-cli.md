@@ -50,26 +50,52 @@ struct AppConfig(Copyable, Movable, Defaultable, Validatable):
 
     def validate(self, mut v: Validator):
         v.check_non_empty("name", self.name)
-        v.validate_nested("db", self.db)
 
 
 def load_config(argv: List[String]) raises -> AppConfig:
     var loader = ConfigLoader[AppConfig]()
-    loader.with_toml_file("config.toml", optional=True)
-    loader.with_yaml_file("config.local.yaml", optional=True)
-    loader.with_json_file("config.override.json", optional=True)
-    loader.with_dotenv_file(".env", optional=True)
-    loader.with_env(prefix="APP_")
-    loader.with_cli_args(argv)
+    loader.with_file("config.toml", required=False)
+    loader.with_file("config.local.yaml", required=False)
+    loader.with_file("config.override.json", required=False)
+    loader.with_dotenv_file[prefix="APP_"](".env")
+    loader.with_env[prefix="APP_"]()
+    loader.with_cli(argv)
     return loader^.build_validated()
+
+
+def main() raises:
+    # The same layering with in-memory text, so it runs without any files
+    var loader = ConfigLoader[AppConfig]()
+    loader.with_toml('name = "prod-api"\n[db]\nhost = "pg.internal"\n')
+    loader.with_yaml("db:\n  pool_size: 32\n")
+    loader.with_dotenv[prefix="APP_"]("APP_DB__PORT=5433\n")
+    loader.with_cli(["--db.port=5434", "--debug"])
+    var cfg = loader^.build_validated()
+    print(cfg.name, cfg.debug)
+    print(cfg.db.host, cfg.db.port, cfg.db.pool_size)
+
+    var bad = ConfigLoader[AppConfig]()
+    bad.with_cli(["--db.port=70000"])
+    try:
+        _ = bad^.build_validated()
+    except e:
+        print(e)
+```
+
+<!-- output -->
+```text
+prod-api True
+pg.internal 5434 32
+Validation failed (1 error):
+  - db.port: must be in [1, 65535], got 70000
 ```
 
 How layers interact:
-- Setting `optional=True` skips missing files instead of raising an I/O error; omit it (or pass `optional=False`) for required config files.
+- `with_file` picks the parser from the extension (`.toml`, `.yaml`/`.yml`, `.json`, `.env`). It raises on a missing file unless you pass `required=False`. `with_dotenv_file` is optional by default.
 - `APP_DB__PORT=5433` updates `cfg.db.port` without replacing `cfg.db.host` or `cfg.db.pool_size`.
 - `--db.port=5434 --no-debug` overrides values from files and environment variables.
-- Call `loader^.build()` if `T` does not implement `Validatable`, or `loader^.build_validated()` to run recursive `Validatable` checks and report dot-paths like `db.port: must be in range [1, 65535]`.
-- For in-memory testing without touching disk, `ConfigLoader` also provides `with_toml(text)`, `with_yaml(text)`, `with_json(text)`, and `with_dotenv(text, prefix=...)`.
+- Call `loader^.build()` if `T` does not implement `Validatable`, or `loader^.build_validated()` to run recursive `Validatable` checks and report dot-paths like `db.port`. The checks recurse into nested structs on their own.
+- For in-memory testing without touching disk, `ConfigLoader` also provides `with_toml(text)`, `with_yaml(text)`, `with_json(text)`, `with_dotenv[prefix=...](text)`, and `with_env_dict[prefix=...](vars)`.
 
 ## TOML 1.0 (`morph.toml`)
 
@@ -78,11 +104,50 @@ How layers interact:
 ```mojo
 from morph.toml import to_toml, from_toml, to_toml_file, from_toml_file
 
-var toml_text = to_toml(cfg)
-var parsed = from_toml[AppConfig](toml_text)
 
-to_toml_file(cfg, "service.toml")
-var from_disk = from_toml_file[AppConfig]("service.toml")
+@fieldwise_init
+struct DbConfig(Copyable, Movable, Defaultable):
+    var host: String
+    var port: Int
+
+    def __init__(out self):
+        self.host = "127.0.0.1"
+        self.port = 5432
+
+
+@fieldwise_init
+struct AppConfig(Copyable, Movable, Defaultable):
+    var name: String
+    var debug: Bool
+    var db: DbConfig
+
+    def __init__(out self):
+        self.name = "my-service"
+        self.debug = False
+        self.db = DbConfig()
+
+
+def main() raises:
+    var cfg = AppConfig()
+    var toml_text = to_toml(cfg)
+    print(toml_text)
+    var parsed = from_toml[AppConfig](toml_text)
+
+    to_toml_file(cfg, "service.toml")
+    var from_disk = from_toml_file[AppConfig]("service.toml")
+    print(parsed.db.port, from_disk.name)
+```
+
+<!-- output -->
+```text
+name = "my-service"
+debug = false
+
+[db]
+host = "127.0.0.1"
+port = 5432
+
+5432 my-service
 ```
 
 All standard compile-time options (`rename`, `skip_private`, `omit_none`, `strict`, `default_if_missing`) work on `to_toml` and `from_toml`.
@@ -94,11 +159,49 @@ All standard compile-time options (`rename`, `skip_private`, `omit_none`, `stric
 ```mojo
 from morph.yaml import to_yaml, from_yaml, to_yaml_file, from_yaml_file
 
-var yaml_text = to_yaml(cfg)
-var parsed = from_yaml[AppConfig](yaml_text)
 
-to_yaml_file(cfg, "service.yaml")
-var from_disk = from_yaml_file[AppConfig]("service.yaml")
+@fieldwise_init
+struct DbConfig(Copyable, Movable, Defaultable):
+    var host: String
+    var port: Int
+
+    def __init__(out self):
+        self.host = "127.0.0.1"
+        self.port = 5432
+
+
+@fieldwise_init
+struct AppConfig(Copyable, Movable, Defaultable):
+    var name: String
+    var debug: Bool
+    var db: DbConfig
+
+    def __init__(out self):
+        self.name = "my-service"
+        self.debug = False
+        self.db = DbConfig()
+
+
+def main() raises:
+    var cfg = AppConfig()
+    var yaml_text = to_yaml(cfg)
+    print(yaml_text)
+    var parsed = from_yaml[AppConfig](yaml_text)
+
+    to_yaml_file(cfg, "service.yaml")
+    var from_disk = from_yaml_file[AppConfig]("service.yaml")
+    print(parsed.db.port, from_disk.name)
+```
+
+<!-- output -->
+```text
+name: my-service
+debug: false
+db:
+  host: "127.0.0.1"
+  port: 5432
+
+5432 my-service
 ```
 
 ## `.env` files and OS environment variables (`morph.env`)
@@ -118,10 +221,54 @@ APP_DB__PORT=6432
 ```mojo
 from morph.env import from_dotenv, from_dotenv_file, from_env, to_dotenv
 
-var from_text = from_dotenv[AppConfig](dotenv_text, prefix="APP_")
-var from_file = from_dotenv_file[AppConfig](".env", prefix="APP_")
-var from_os = from_env[AppConfig](prefix="APP_")
-var serialized = to_dotenv(from_os, prefix="APP_")
+
+@fieldwise_init
+struct DbConfig(Copyable, Movable, Defaultable):
+    var host: String
+    var port: Int
+
+    def __init__(out self):
+        self.host = "127.0.0.1"
+        self.port = 5432
+
+
+@fieldwise_init
+struct AppConfig(Copyable, Movable, Defaultable):
+    var name: String
+    var debug: Bool
+    var db: DbConfig
+
+    def __init__(out self):
+        self.name = "my-service"
+        self.debug = False
+        self.db = DbConfig()
+
+
+def main() raises:
+    var dotenv_text = String(
+        "APP_NAME=prod-api\nAPP_DEBUG=true\n"
+        "APP_DB__HOST=pg.internal\nAPP_DB__PORT=6432\n"
+    )
+    var from_text = from_dotenv[AppConfig, prefix="APP_"](dotenv_text)
+    print(to_dotenv[prefix="APP_"](from_text))
+
+    with open("tutorial.env", "w") as f:
+        f.write(dotenv_text)
+    var from_file = from_dotenv_file[AppConfig, prefix="APP_"]("tutorial.env")
+    print(from_file.db.host, from_file.db.port)
+
+    # from_env reads the process environment, so its result depends on the shell
+    var from_os = from_env[AppConfig, prefix="APP_"]()
+```
+
+<!-- output -->
+```text
+APP_NAME=prod-api
+APP_DEBUG=true
+APP_DB__HOST=pg.internal
+APP_DB__PORT=6432
+
+pg.internal 6432
 ```
 
 ## Direct CLI argument parser (`morph.cli`)
@@ -137,14 +284,57 @@ var serialized = to_dotenv(from_os, prefix="APP_")
 - Auto-generated help output with `usage[T](prog=...)`
 
 ```mojo
-from morph.cli import from_args, usage
+from morph.cli import parse_args, usage
+
+
+@fieldwise_init
+struct DbConfig(Copyable, Movable, Defaultable):
+    var host: String
+    var port: Int
+
+    def __init__(out self):
+        self.host = "127.0.0.1"
+        self.port = 5432
+
+
+@fieldwise_init
+struct AppConfig(Copyable, Movable, Defaultable):
+    var name: String
+    var debug: Bool
+    var db: DbConfig
+
+    def __init__(out self):
+        self.name = "my-service"
+        self.debug = False
+        self.db = DbConfig()
 
 
 def main() raises:
     var argv: List[String] = ["--name=worker", "--db.port=5433", "--no-debug"]
     print(usage[AppConfig](prog="myapp"))
-    var cfg = from_args[AppConfig](argv)
+    var cfg = parse_args[AppConfig](argv)
     print(cfg.name, cfg.db.port, cfg.debug)
+
+    try:
+        _ = parse_args[AppConfig](["--colour=red"])
+    except e:
+        print(e)
 ```
 
-Pass `default_if_missing=True` (the default for `Defaultable` structs in `from_args`) so callers only need to specify flags they want to override, or pass `strict=True` to reject unknown flags.
+<!-- output -->
+```text
+Usage: myapp [OPTIONS]
+
+Options:
+  --name <string>
+  --debug (flag)
+  --db.host <string>
+  --db.port <int>
+
+worker 5433 False
+Unknown flag: --colour
+```
+
+`parse_args[T]` starts from `T()`, so callers only pass the flags they want to override. An unknown flag raises an error. Use `parse_args_positional[T]` to accept positional arguments, and `apply_args(target, argv)` to overlay flags onto a value you already have.
+
+Next: [3. Streaming and binary formats](03-streaming-and-binary.md).
