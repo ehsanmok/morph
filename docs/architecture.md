@@ -28,7 +28,7 @@ Many reflection libraries parse input into a heap-allocated DOM tree (`Dict`, `L
 
 ### Deserialization (`ByteReader[o]`, `MaybeUninit[T]`, and `FieldMask[N]`)
 
-- No `Defaultable` requirement: `decode_value` allocates an uninitialized `MaybeUninit[T]` slot on the stack and writes each field in place through `reflect[T].field_ptr[idx](slot)`.
+- No `Defaultable` requirement: `decode_value` allocates an uninitialized `MaybeUninit[T]` slot on the stack and writes each field in place through `reflect[T].field_ref[idx]`.
 - Arbitrary struct widths (`FieldMask[N]`): an inline `Array[UInt64, (N + 63) // 64]` bitmask tracks initialized fields, supporting structs with more than 64 fields with no heap allocation.
 - Exception-safe partial cleanup: if decoding fails mid-struct (type mismatch, unexpected EOF, or strict unknown key), `morph` walks the `FieldMask`, destroys only the fields already initialized in reverse order, and calls `unsafe_forget()` on the slot. That prevents both leaks and uninitialized drops.
 - SWAR framed key matching: `ByteReader.try_match_framed_key` checks compact JSON keys (`"key":` and `,"key":`) in single 8/4/2/1-byte unrolled loads when incoming fields arrive in declaration order, falling back to general key parsing otherwise.

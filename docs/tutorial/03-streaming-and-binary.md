@@ -19,7 +19,7 @@ Supported features:
 - RFC 4180 quoting (`""` doubled quotes, embedded delimiters, and embedded newlines)
 - Custom delimiters via the compile-time `delimiter` byte parameter (`delimiter=0x2C` for CSV, `delimiter=0x09` for TSV, `delimiter=0x3B` for semicolon-separated files)
 - `Optional[T]` (empty cell decodes as `None`), `List[T]`, and flattened nested structs (`address.city`)
-- Zero-copy borrowed rows via `from_csv_borrowed[BorrowedRow[o]]` (753 MB/s on 1,000 rows)
+- Zero-copy borrowed rows via `from_csv_borrowed[BorrowedMetric[o]]` (753 MB/s on 1,000 rows)
 
 ```mojo
 from morph.csv import to_csv_multi, from_csv, from_csv_borrowed

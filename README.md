@@ -157,7 +157,7 @@ Test machine: Intel Xeon Platinum 8488C (`x86_64`, 16 cores / 32 threads, 32 MiB
 | Guide | Topics |
 | :--- | :--- |
 | [Overview](docs/index.md) | Package layout and capability summary |
-| [Getting started](docs/getting-started.md) | Installation from `mojo-forge`, multi-format tour, file I/O, and transcoding |
+| [Getting started](docs/getting-started.md) | Installation from `mojo-forge`, multi-format tour, file I/O, and format conversion |
 | [1. Core serde and zero-copy](docs/tutorial/01-core-serde.md) | Supported types, compile-time renaming, strict decoding, `BorrowedStr[o]`, `RawJson[o]`, custom codecs |
 | [2. Config, .env, and CLI](docs/tutorial/02-config-and-cli.md) | TOML 1.0, YAML 1.2, `.env`, OS environment variables, CLI flags, `usage[T]()`, `ConfigLoader[T]` |
 | [3. Streaming and binary formats](docs/tutorial/03-streaming-and-binary.md) | CSV/TSV, NDJSON, MessagePack, CBOR, `as_array`, `load_file`/`save_file` |
@@ -169,7 +169,7 @@ Test machine: Intel Xeon Platinum 8488C (`x86_64`, 16 cores / 32 threads, 32 MiB
 
 ## Examples
 
-Run all 15 examples with `pixi run examples`, or individual tasks (`pixi run example-basic` through `pixi run example-borrowed`). See [`docs/examples.md`](docs/examples.md) for the full catalog covering JSON, nested structs, `Optional`/`List`/`Dict`/`Set`, custom traits, compile-time rename, transforms, validation and JSON Schema, CLI flags, CSV, TOML, YAML, NDJSON, `.env` and `ConfigLoader`, MessagePack/CBOR, and zero-copy `BorrowedStr[o]`.
+Run all 15 examples with `pixi run examples`, or individual tasks (`pixi run example-basic` through `pixi run example-borrowed`). See [`docs/examples.md`](docs/examples.md) for the full catalog covering JSON, nested structs, `Optional`/`List`, custom traits, compile-time rename, transforms, validation and JSON Schema, CLI flags, CSV, TOML, YAML, NDJSON, `.env` and `ConfigLoader`, MessagePack/CBOR, and zero-copy `BorrowedStr[o]`.
 
 ## Development
 

@@ -80,7 +80,7 @@ All serialization and deserialization options are compile-time parameters, so di
 | `rename` | Both | `"none"` | Transform field names at compile time (`"camelCase"`, `"PascalCase"`, `"snake_case"`, `"SCREAMING_SNAKE_CASE"`, `"kebab-case"`) |
 | `skip_private` | Both | `False` | Ignore fields whose names start with `_` |
 | `omit_none` | Write | `False` | Omit `Optional[T]` fields whose value is `None` |
-| `add_type_name` | Write | `False` | Include `"$type": "<TypeName>"` in emitted objects |
+| `add_type` | Write | `False` | Include `"type": "<TypeName>"` in emitted objects |
 | `as_array` | Both | `False` | Encode and decode struct fields positionally as a JSON array instead of an object |
 | `strict` | Read | `False` | Raise an error if the input contains keys not present on the struct |
 | `default_if_missing` | Read | `False` | Populate missing fields from `T()` (requires `T: Defaultable`) |
