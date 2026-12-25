@@ -74,7 +74,7 @@ pixi run bench
 
 ## Practical tuning tips
 
-1. Reuse encoders in hot loops. Calling `enc.w.reset()` and `to_json_into(enc, value)` avoids per-call heap allocation and raises JSON write throughput from 1,090 MB/s to 1,842 MB/s (2.4x faster than `reflect-cpp` + `yyjson`).
+1. Reuse encoders in hot loops. Setting `enc.w.pos = 0` and calling `to_json_into(enc, value)` avoids per-call heap allocation and raises JSON write throughput from 1,090 MB/s to 1,842 MB/s (2.4x faster than `reflect-cpp` + `yyjson`).
 2. Borrow strings on read-heavy paths. Use `BorrowedStr[o]` with `from_json_borrowed` (2.22 GB/s), `from_csv_borrowed` (753 MB/s), `from_msgpack_borrowed` (1.70 GB/s), or `from_cbor_borrowed` (1.08 GB/s) to avoid per-field heap allocations.
 3. Use `as_array=True` for internal RPC or IPC. Positional MessagePack and CBOR arrays shrink payloads by roughly 45% compared to JSON and encode around 2.0 to 2.2 GB/s.
 4. Keep `rename` as a compile-time parameter. `json_write_camelCase` (290 ns) matches `json_write_compact` (288 ns) because renamed keys are baked into static constants at compile time.

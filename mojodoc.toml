@@ -55,7 +55,7 @@ summary = "Zero-dependency pure-Mojo 1.3+ serialization, deserialization, config
 notes = """
 Inside a clone of morph, pass `-I .` (`pixi run mojo -I . file.mojo` or `pixi run tests`).
 Key rules:
-(1) `from morph.prelude import *` re-exports core serialization/deserialization helpers across all formats, `BorrowedStr`, `RawJson`, `ConfigLoader`, `Validator`, `Validatable`, `json_schema`, `as_type`, `replace`, `merge`, `diff`, `load_file`, and `save_file`.
+(1) `from morph.prelude import *` re-exports core serialization/deserialization helpers across all formats, `BorrowedStr`, `RawJson`, `ConfigLoader`, `Validator`, `Validatable`, `json_schema`, `as_type`, `replace`, `merge`, and `diff`. `load_file` and `save_file` come from `morph`.
 (2) Structs do not need to implement `Defaultable` unless `default_if_missing=True` is requested; morph initializes fields in-place via `MaybeUninit[T]` + `FieldMask` with exception-safe partial cleanup.
 (3) Use `BorrowedStr[o]` with `from_json_borrowed`, `from_ndjson_borrowed`, `from_csv_borrowed`, `from_msgpack_borrowed`, or `from_cbor_borrowed` for zero-copy string slices tied to the input buffer origin (>1 GB/s).
 (4) Custom format-agnostic codecs implement `MorphSerialize` / `MorphDeserialize` (working across JSON, NDJSON, TOML, YAML, MessagePack, and CBOR); string-based hooks implement `Serializable` / `Deserializable`.

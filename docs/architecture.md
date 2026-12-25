@@ -36,7 +36,7 @@ Many reflection libraries parse input into a heap-allocated DOM tree (`Dict`, `L
 
 ## 2. Retroactive container conformance (`__extension`)
 
-Using Mojo 1.3.0's `__extension`, `morph.serde` attaches internal `_MorphEmit` and `_MorphParse` traits to stdlib containers (`List`, `Optional`, `Dict`, `Set`, `SIMD`) and `morph` primitives (`BorrowedStr`, `RawJson`, `Value`). Adding a format requires implementing only the `Encoder` and `Decoder` traits (around 150 lines), and every container, rename rule, `strict` check, `as_array` mode, and `BorrowedStr[o]` path works automatically.
+Using Mojo 1.3.0's `__extension`, `morph.serde` attaches internal `_MorphEmit` and `_MorphParse` traits to stdlib containers (`List`, `Optional`, `Dict`, `Set`, `SIMD`) and `morph` primitives (`BorrowedStr`, `Value`, and `RawJson`, which is emit-only). Adding a format requires implementing only the `Encoder` and `Decoder` traits (around 150 lines), and every container, rename rule, `strict` check, `as_array` mode, and `BorrowedStr[o]` path works automatically.
 
 ## 3. Per-module design
 

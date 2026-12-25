@@ -7,7 +7,7 @@ summary: Upgrade checklist from morph v0.2.3 (Mojo 0.26) to morph v1.0.0 (Mojo 1
 
 # Migrating from `v0.2.x` to `v1.0.0`
 
-`morph v1.0.0` targets Mojo 1.3.0+ (`mojo >=1.3.0,<2.0.0`), drops the `emberjson` dependency, replaces the DOM-based pipeline with direct streaming encoders and decoders, and adds five formats (NDJSON, `.env`/ENV, `ConfigLoader`, MessagePack, and CBOR). Existing high-level entry points (`write`, `read`, `to_json`, `from_json`, `to_toml`, `from_toml`, `to_yaml`, `from_yaml`, `from_csv`, `from_args`, `as_type`, `json_schema`, `Validator`) remain compatible.
+`morph v1.0.0` targets Mojo 1.3.0+ (`mojo >=1.3.0,<2.0.0`), drops the `emberjson` dependency, replaces the DOM-based pipeline with direct streaming encoders and decoders, and adds five formats (NDJSON, `.env`/ENV, `ConfigLoader`, MessagePack, and CBOR). Existing high-level entry points (`write`, `read`, `to_json`, `from_json`, `to_toml`, `from_toml`, `to_yaml`, `from_yaml`, `from_csv`, `parse_args`, `as_type`, `json_schema`, `Validator`) remain compatible.
 
 ## 1. Remove `emberjson` from `pixi.toml`
 
@@ -45,7 +45,7 @@ comptime ok = is_int_type[Int]()
 
 ## 4. `replace` works for any field type
 
-`replace[T, "field_name"](value, new_val)` now accepts any field type (`Int`, `String`, `Float64`, `Bool`, `Optional[T]`, `List[T]`, or nested structs) via compile-time reflection without a JSON round-trip. The older typed wrappers (`replace_int`, `replace_str`, `replace_float`, `replace_bool`) still exist.
+`replace[T, "field_name"](value, new_val)` now accepts any field type (`Int`, `String`, `Float64`, `Bool`, `Optional[T]`, `List[T]`, or nested structs) via compile-time reflection without a JSON round-trip. `replace_int` still exists as a shorthand for `Int` fields.
 
 ## 5. New APIs to consider
 

@@ -2,7 +2,7 @@
 title: Getting Started
 section: Getting Started
 order: 2
-summary: Install morph v1.0 from mojo-forge via Pixi and run your first multi-format serialization, file I/O, and transcoding pipeline.
+summary: Install morph v1.0 from mojo-forge via Pixi and run your first multi-format serialization, file I/O, and format conversion.
 ---
 
 # Getting started
@@ -79,7 +79,7 @@ def main() raises:
 
 ## 3. Auto-detected file I/O
 
-`load_file[T]` and `save_file` inspect the file extension (`.json`, `.toml`, `.yaml`, `.yml`, `.env`, `.msgpack`, `.cbor`, `.ndjson`, `.jsonl`, `.csv`, `.tsv`) and dispatch to the matching format:
+`load_file[T]` and `save_file` pick the format from the file extension: `.json`, `.toml`, `.yaml`/`.yml`, `.msgpack`/`.mpk`, and `.cbor`. `save_file` also writes `.env`. NDJSON and CSV/TSV have their own functions in `morph.ndjson` and `morph.csv`.
 
 ```mojo
 from morph import load_file, save_file
@@ -88,18 +88,14 @@ save_file(cfg, "service.toml")
 var loaded = load_file[ServiceConfig]("service.toml")
 ```
 
-## 4. Transcode between formats
+## 4. Convert between formats
 
-Convert a payload from one format to another through a typed struct:
+To convert a payload from one format to another, decode it into a typed struct and encode it again:
 
 ```mojo
-from morph import transcode, Format
+from morph import from_json, to_yaml
 
-var yaml_bytes = transcode[ServiceConfig](
-    json_str.as_bytes(),
-    Format.JSON,
-    Format.YAML,
-)
+var yaml_text = to_yaml(from_json[ServiceConfig, rename="camelCase"](json_str))
 ```
 
 Next, read [Tutorial 1: Core serde and zero-copy](tutorial/01-core-serde.md) for type support, compile-time renaming, strict decoding, `BorrowedStr[o]`, and custom codecs.

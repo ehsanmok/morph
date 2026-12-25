@@ -21,6 +21,7 @@
 
 ```mojo
 from morph.prelude import *
+from morph import load_file, save_file
 
 
 @fieldwise_init
@@ -46,7 +47,7 @@ def main() raises:
     var mp = to_msgpack[as_array=True](cfg)
     var back = from_msgpack[ServiceConfig, as_array=True](mp)
 
-    # Auto-detect file I/O and cross-format transcoding
+    # File I/O with the format picked from the extension
     save_file(cfg, "service.toml")
     var loaded = load_file[ServiceConfig]("service.toml")
 ```
@@ -64,7 +65,7 @@ def main() raises:
 `morph` is written in pure Mojo 1.3+ with no external C, C++, or Mojo dependencies. Compile-time struct introspection runs through Mojo's built-in `reflect[T]`, so any `@fieldwise_init` struct works out of the box without `Defaultable` boilerplate or code generation. Packages build on `linux-64` and `osx-arm64`.
 
 - `morph.serde`, `morph.json`, `morph.ndjson`, `morph.toml`, `morph.yaml`, `morph.csv`, `morph.msgpack`, and `morph.cbor` stream directly between bytes and struct fields via `ByteWriter`, Schubfach `dtoa`, and SIMD/SWAR readers, avoiding intermediate DOM trees. Structs initialize in place inside `MaybeUninit[T]` with `FieldMask[N]` tracking (supporting >64 fields) and exception-safe partial cleanup.
-- `BorrowedStr[o]` and `RawJson[o]` bind zero-copy string slices to the input buffer's origin across `from_json_borrowed`, `from_ndjson_borrowed`, `from_csv_borrowed`, `from_msgpack_borrowed`, and `from_cbor_borrowed` (reaching 1.1 to 2.2 GB/s). `to_json_into` reuses a caller-owned `ByteWriter` across requests.
+- `BorrowedStr[o]` binds zero-copy string slices to the input buffer's origin across `from_json_borrowed`, `from_ndjson_borrowed`, `from_csv_borrowed`, `from_msgpack_borrowed`, and `from_cbor_borrowed` (reaching 1.1 to 2.2 GB/s). `RawJson[o]` splices pre-encoded JSON into the output (encoding only). `to_json_into` reuses a caller-owned `JsonEncoder` across requests.
 - `morph.env`, `morph.cli`, and `morph.config` provide `.env` parsing (`export`, quotes, `${VAR}` interpolation), direct CLI flag parsing (`--flag=val`, `-vf`, `--no-flag`, `--db.port=5432`, auto-generated `usage[T]()`), and `ConfigLoader[T]` to overlay defaults, TOML/YAML/JSON files, `.env`, OS environment variables, CLI flags, and recursive validation in order.
 - `morph.validate`, `morph.schema`, and `morph.transform` add fluent recursive validation with exact dot/bracket paths (`users[2].email`), Draft 2020-12 JSON Schema emission (`json_schema[T]`), and direct reflection transforms (`as_type`, `replace`, `merge`, `diff`, `struct_equal`, `clone`) with no JSON round-trip (~3 ns for `as_type`).
 - Type coverage includes all integer widths (`Int8` to `Int64`, `UInt8` to `UInt64`, `Int`, `UInt`), `Float32`/`Float64`, `Bool`, `String`, `BorrowedStr[o]`, `RawJson[o]`, `Optional[T]`, `List[T]`, `Dict[String, T]`, `Set[T]`, `SIMD[dtype, N]`, nested structs, and custom `MorphSerialize` / `MorphDeserialize` codecs.
@@ -159,7 +160,7 @@ Test machine: Intel Xeon Platinum 8488C (`x86_64`, 16 cores / 32 threads, 32 MiB
 | [Getting started](docs/getting-started.md) | Installation from `mojo-forge`, multi-format tour, file I/O, and transcoding |
 | [1. Core serde and zero-copy](docs/tutorial/01-core-serde.md) | Supported types, compile-time renaming, strict decoding, `BorrowedStr[o]`, `RawJson[o]`, custom codecs |
 | [2. Config, .env, and CLI](docs/tutorial/02-config-and-cli.md) | TOML 1.0, YAML 1.2, `.env`, OS environment variables, CLI flags, `usage[T]()`, `ConfigLoader[T]` |
-| [3. Streaming and binary formats](docs/tutorial/03-streaming-and-binary.md) | CSV/TSV, NDJSON, MessagePack, CBOR, `as_array`, `load_file`/`save_file`, `transcode` |
+| [3. Streaming and binary formats](docs/tutorial/03-streaming-and-binary.md) | CSV/TSV, NDJSON, MessagePack, CBOR, `as_array`, `load_file`/`save_file` |
 | [4. Validation, schema, and transforms](docs/tutorial/04-validation-schema-transforms.md) | Recursive `Validatable`, Draft 2020-12 `json_schema`, `as_type`, `replace`, `merge`, `diff`, introspection |
 | [Architecture](docs/architecture.md) | `ByteWriter`, `ByteReader[o]`, `MaybeUninit[T]`, `FieldMask`, and streaming pipelines |
 | [Performance](docs/performance.md) | Verified `-O3` results against C++20 `reflect-cpp` and `v0.2.3`, plus optimization guide |
